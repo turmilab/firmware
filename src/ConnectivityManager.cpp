@@ -4,6 +4,22 @@
 #include <Preferences.h>
 #include <esp_wifi.h>
 
+extern "C" esp_err_t __real_esp_wifi_connect();
+
+extern "C" esp_err_t __wrap_esp_wifi_connect() {
+    wifi_config_t config;
+    esp_err_t result = esp_wifi_get_config(WIFI_IF_STA, &config);
+    if (result == ESP_OK && WifiCredentialLogic::requiresPmfDisabled(
+            config.sta.password, sizeof(config.sta.password))) {
+        result = esp_wifi_disable_pmf_config(WIFI_IF_STA);
+    }
+    if (result != ESP_OK) {
+        Serial.println("ConnectivityManager: Blocked connect, could not secure the STA config");
+        return result;
+    }
+    return __real_esp_wifi_connect();
+}
+
 namespace {
 
 constexpr const char* kCredentialsNamespace = "credentials";
@@ -283,16 +299,7 @@ void ConnectivityManager::_connect() {
         == WifiCredentialLogic::CredentialFormat::RawPsk;
 
     WiFi.setAutoReconnect(!rawPsk);
-    if (!rawPsk) {
-        WiFi.begin(ssid, secret);
-        return;
-    }
-
-    WiFi.begin(ssid, secret, 0, nullptr, false);
-    if (esp_wifi_disable_pmf_config(WIFI_IF_STA) != ESP_OK) {
-        Serial.println("ConnectivityManager: Could not disable PMF");
-    }
-    esp_wifi_connect();
+    WiFi.begin(ssid, secret);
 }
 
 void ConnectivityManager::_startConnect() {

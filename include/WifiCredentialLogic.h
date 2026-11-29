@@ -91,6 +91,10 @@ LoadedCredential load(IWifiCredentialStore& store);
 
 bool isRejected(const std::string& password, ScanVerdict verdict);
 
+// True if a connection with this STA password field must run with PMF disabled
+// so that SAE cannot be selected. The field is not NUL-terminated when full.
+bool requiresPmfDisabled(const uint8_t* staPassword, size_t fieldSize);
+
 // Persists a credential according to the scan verdict and returns what to
 // connect with. The password is erased only after the PSK was stored.
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,

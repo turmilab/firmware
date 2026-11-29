@@ -1,5 +1,7 @@
 #include "WifiCredentialLogic.h"
 
+#include <algorithm>
+
 #include "mbedtls/version.h"
 #if MBEDTLS_VERSION_MAJOR >= 4
 #include "psa/crypto.h"
@@ -173,6 +175,11 @@ LoadedCredential load(IWifiCredentialStore& store) {
 
 bool isRejected(const std::string& password, ScanVerdict verdict) {
     return verdict == ScanVerdict::SaeOnly && classify(password) == CredentialFormat::RawPsk;
+}
+
+bool requiresPmfDisabled(const uint8_t* staPassword, size_t fieldSize) {
+    const uint8_t* end = std::find(staPassword, staPassword + fieldSize, '\0');
+    return classify(std::string(staPassword, end)) == CredentialFormat::RawPsk;
 }
 
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,

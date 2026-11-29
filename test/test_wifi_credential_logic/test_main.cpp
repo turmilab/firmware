@@ -11,6 +11,7 @@
 #include "WifiCredentialLogic.h"
 #include "WifiCredentialStore.h"
 
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -160,6 +161,18 @@ void test_a_wpa3_only_access_point_wins_over_others_with_the_same_ssid(void) {
     verdict = WifiCredentialLogic::addAccessPoint(verdict, ApAuthMode::Wpa2Psk);
     verdict = WifiCredentialLogic::addAccessPoint(verdict, ApAuthMode::Open);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScanVerdict::SaeOnly), static_cast<int>(verdict));
+}
+
+void test_only_a_raw_psk_in_the_sta_password_field_requires_pmf_disabled(void) {
+    uint8_t field[64];
+    std::memset(field, 'a', sizeof(field));
+    TEST_ASSERT_TRUE(WifiCredentialLogic::requiresPmfDisabled(field, sizeof(field)));
+
+    for (const std::string& password : {std::string(), std::string("password"), std::string(63, 'a')}) {
+        std::memset(field, 0, sizeof(field));
+        std::memcpy(field, password.data(), password.size());
+        TEST_ASSERT_FALSE(WifiCredentialLogic::requiresPmfDisabled(field, sizeof(field)));
+    }
 }
 
 void test_boot_without_credentials_writes_nothing(void) {
@@ -382,6 +395,7 @@ int main() {
     RUN_TEST(test_resolve_rejects_unconvertible_and_invalid_values);
     RUN_TEST(test_auth_mode_decides_which_form_is_stored);
     RUN_TEST(test_a_wpa3_only_access_point_wins_over_others_with_the_same_ssid);
+    RUN_TEST(test_only_a_raw_psk_in_the_sta_password_field_requires_pmf_disabled);
     RUN_TEST(test_boot_without_credentials_writes_nothing);
     RUN_TEST(test_migration_replaces_a_passphrase_with_the_psk);
     RUN_TEST(test_migration_stores_a_legacy_raw_psk_of_either_case);

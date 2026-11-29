@@ -12,78 +12,95 @@
 #include "WifiCredentialStore.h"
 
 #include <map>
+#include <set>
 #include <string>
-#include <vector>
 
+using WifiCredentialLogic::ApAuthMode;
+using WifiCredentialLogic::Credential;
 using WifiCredentialLogic::CredentialFormat;
+using WifiCredentialLogic::LoadedCredential;
+using WifiCredentialLogic::ScanVerdict;
 
 namespace {
 
-// In-memory IWifiCredentialStore for the migration tests below: no NVS, no
-// Arduino, just plain fields plus call tracking so a test can assert which
-// destructive operations did or did not happen.
+const char* const kIeeePsk = "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
+
+// In-memory IWifiCredentialStore: no NVS, no Arduino. Keys listed in
+// failingWrites behave like an NVS write that does not succeed.
 class FakeWifiCredentialStore : public IWifiCredentialStore {
 public:
-    std::string ssid;
-    std::string password;
-    bool passwordPresent = false;
-    bool pskPresent = false;
-    std::string storedPsk;
+    std::map<CredentialKey, std::string> values;
+    std::set<CredentialKey> failingWrites;
+    int writes = 0;
 
-    bool removePasswordCalled = false;
-    bool commitCalled = false;
-
-    bool hasPassword() const override { return passwordPresent; }
-    bool hasPsk() const override { return pskPresent; }
-    std::string getSsid() const override { return ssid; }
-    std::string getPassword() const override { return password; }
-
-    void putPsk(const std::string& pskHex) override {
-        storedPsk = pskHex;
-        pskPresent = true;
+    bool has(CredentialKey key) const override { return values.count(key) != 0; }
+    std::string get(CredentialKey key) const override {
+        return has(key) ? values.at(key) : std::string();
     }
-    void removePassword() override {
-        removePasswordCalled = true;
-        passwordPresent = false;
+    bool put(CredentialKey key, const std::string& value) override {
+        if (failingWrites.count(key)) return false;
+        ++writes;
+        values[key] = value;
+        return true;
     }
-    void commit() override { commitCalled = true; }
+    void remove(CredentialKey key) override {
+        writes += static_cast<int>(values.erase(key));
+    }
+
+    // What the pre-PSK firmware writes
+    void putLegacy(const std::string& ssid, const std::string& password) {
+        values[CredentialKey::Ssid] = ssid;
+        values[CredentialKey::Password] = password;
+    }
 };
+
+// Boots the device with `store` and finishes the migration scan, if any.
+Credential boot(FakeWifiCredentialStore& store, ScanVerdict verdict) {
+    const LoadedCredential loaded = WifiCredentialLogic::load(store);
+    return loaded.needsScan ? WifiCredentialLogic::migrate(store, verdict) : loaded.credential;
+}
+
+void assertOnlyPskStored(const FakeWifiCredentialStore& store, const std::string& ssid, const std::string& psk) {
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Password));
+    TEST_ASSERT_EQUAL_STRING(psk.c_str(), store.get(CredentialKey::Psk).c_str());
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::PskSsid).c_str());
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::Ssid).c_str());
+}
+
+void assertConnectsWith(const Credential& credential, const std::string& ssid, const std::string& secret) {
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), credential.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING(secret.c_str(), credential.secret.c_str());
+}
+
+void assertFormat(CredentialFormat expected, const std::string& value) {
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(expected),
+                          static_cast<int>(WifiCredentialLogic::classify(value)));
+}
 
 } // namespace
 
-void test_classify_exact_64_lowercase_hex_is_raw_psk(void) {
-    const std::string psk(64, 'a');
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::RawPsk),
-                          static_cast<int>(WifiCredentialLogic::classify(psk)));
+void test_classify_64_hex_in_either_case_is_raw_psk(void) {
+    assertFormat(CredentialFormat::RawPsk, std::string(64, 'a'));
+    assertFormat(CredentialFormat::RawPsk, std::string(64, 'A'));
 }
 
-void test_classify_64_chars_but_not_all_hex_is_invalid(void) {
+void test_classify_values_that_can_never_connect_are_invalid(void) {
     std::string notHex(64, 'a');
-    notHex[0] = 'g'; // outside [0-9a-f]
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Invalid),
-                          static_cast<int>(WifiCredentialLogic::classify(notHex)));
-
-    std::string upperHex(64, 'A'); // uppercase hex does not count as the raw-PSK format
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Invalid),
-                          static_cast<int>(WifiCredentialLogic::classify(upperHex)));
+    notHex[0] = 'g';
+    assertFormat(CredentialFormat::Invalid, notHex);
+    assertFormat(CredentialFormat::Invalid, std::string(65, 'x'));
 }
 
 void test_classify_8_to_63_chars_is_passphrase_regardless_of_content(void) {
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Passphrase),
-                          static_cast<int>(WifiCredentialLogic::classify(std::string(8, 'x'))));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Passphrase),
-                          static_cast<int>(WifiCredentialLogic::classify(std::string(63, 'x'))));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Passphrase),
-                          static_cast<int>(WifiCredentialLogic::classify("sp@ce! ok?"))); // arbitrary printable ASCII
+    assertFormat(CredentialFormat::Passphrase, std::string(8, 'x'));
+    assertFormat(CredentialFormat::Passphrase, std::string(63, 'x'));
+    assertFormat(CredentialFormat::Passphrase, "sp@ce! ok?");
 }
 
-void test_classify_out_of_range_lengths_are_invalid(void) {
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Invalid),
-                          static_cast<int>(WifiCredentialLogic::classify(std::string(7, 'x'))));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Invalid),
-                          static_cast<int>(WifiCredentialLogic::classify("")));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(CredentialFormat::Invalid),
-                          static_cast<int>(WifiCredentialLogic::classify(std::string(65, 'x'))));
+void test_classify_short_values_are_unconvertible(void) {
+    assertFormat(CredentialFormat::Unconvertible, "");
+    assertFormat(CredentialFormat::Unconvertible, "abcde");
+    assertFormat(CredentialFormat::Unconvertible, std::string(7, 'x'));
 }
 
 void test_pbkdf2_matches_ieee_802_11i_annex_h_vector(void) {
@@ -100,86 +117,218 @@ void test_pbkdf2_matches_second_independently_computed_vector(void) {
         "0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af", pskHex.c_str());
 }
 
-void test_resolve_passes_raw_psk_through_unchanged(void) {
-    const std::string psk(64, 'f');
+void test_resolve_lowercases_a_raw_psk(void) {
     std::string resolved;
-    TEST_ASSERT_TRUE(WifiCredentialLogic::resolvePskHex(psk, "AnySsid", resolved));
-    TEST_ASSERT_EQUAL_STRING(psk.c_str(), resolved.c_str());
+    TEST_ASSERT_TRUE(WifiCredentialLogic::resolvePskHex(std::string(64, 'F'), "AnySsid", resolved));
+    TEST_ASSERT_EQUAL_STRING(std::string(64, 'f').c_str(), resolved.c_str());
 }
 
 void test_resolve_derives_from_passphrase(void) {
     std::string resolved;
     TEST_ASSERT_TRUE(WifiCredentialLogic::resolvePskHex("password", "IEEE", resolved));
-    TEST_ASSERT_EQUAL_STRING(
-        "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e", resolved.c_str());
+    TEST_ASSERT_EQUAL_STRING(kIeeePsk, resolved.c_str());
 }
 
-void test_resolve_rejects_invalid_format(void) {
+void test_resolve_rejects_unconvertible_and_invalid_values(void) {
     std::string resolved;
     TEST_ASSERT_FALSE(WifiCredentialLogic::resolvePskHex("short", "IEEE", resolved));
     TEST_ASSERT_FALSE(WifiCredentialLogic::resolvePskHex(std::string(64, 'z'), "IEEE", resolved));
 }
 
-void test_migration_noop_when_no_credentials_stored(void) {
-    FakeWifiCredentialStore store;
-    TEST_ASSERT_TRUE(WifiCredentialLogic::migrateIfNeeded(store));
-    TEST_ASSERT_FALSE(store.pskPresent);
-    TEST_ASSERT_FALSE(store.removePasswordCalled);
-    TEST_ASSERT_FALSE(store.commitCalled);
+void test_auth_mode_decides_which_form_is_stored(void) {
+    const struct {
+        ApAuthMode mode;
+        ScanVerdict verdict;
+    } cases[] = {
+        {ApAuthMode::Open, ScanVerdict::Unsupported},
+        {ApAuthMode::Wep, ScanVerdict::Unsupported},
+        {ApAuthMode::WpaPsk, ScanVerdict::Unsupported},
+        {ApAuthMode::Wpa2Psk, ScanVerdict::PskCapable},
+        {ApAuthMode::WpaWpa2Psk, ScanVerdict::PskCapable},
+        {ApAuthMode::Wpa2Enterprise, ScanVerdict::Unsupported},
+        {ApAuthMode::Wpa3Psk, ScanVerdict::SaeOnly},
+        {ApAuthMode::Wpa2Wpa3Psk, ScanVerdict::PskCapable},
+    };
+    for (const auto& c : cases) {
+        TEST_ASSERT_EQUAL_INT(static_cast<int>(c.verdict),
+            static_cast<int>(WifiCredentialLogic::addAccessPoint(ScanVerdict::NotFound, c.mode)));
+    }
 }
 
-void test_migration_noop_when_already_migrated(void) {
-    FakeWifiCredentialStore store;
-    store.ssid = "home";
-    store.passwordPresent = true;
-    store.password = "legacy-plaintext";
-    store.pskPresent = true; // already migrated
-    store.storedPsk = std::string(64, '1');
-
-    TEST_ASSERT_TRUE(WifiCredentialLogic::migrateIfNeeded(store));
-    TEST_ASSERT_EQUAL_STRING(std::string(64, '1').c_str(), store.storedPsk.c_str());
-    TEST_ASSERT_FALSE(store.removePasswordCalled); // legacy key left alone, not re-touched
-    TEST_ASSERT_FALSE(store.commitCalled);
+void test_a_wpa3_only_access_point_wins_over_others_with_the_same_ssid(void) {
+    ScanVerdict verdict = WifiCredentialLogic::addAccessPoint(ScanVerdict::NotFound, ApAuthMode::Wpa3Psk);
+    verdict = WifiCredentialLogic::addAccessPoint(verdict, ApAuthMode::Wpa2Psk);
+    verdict = WifiCredentialLogic::addAccessPoint(verdict, ApAuthMode::Open);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScanVerdict::SaeOnly), static_cast<int>(verdict));
 }
 
-void test_migration_derives_psk_from_legacy_passphrase_and_erases_it(void) {
+void test_boot_without_credentials_writes_nothing(void) {
     FakeWifiCredentialStore store;
-    store.ssid = "IEEE";
-    store.passwordPresent = true;
-    store.password = "password";
-
-    TEST_ASSERT_TRUE(WifiCredentialLogic::migrateIfNeeded(store));
-    TEST_ASSERT_TRUE(store.pskPresent);
-    TEST_ASSERT_EQUAL_STRING(
-        "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e", store.storedPsk.c_str());
-    TEST_ASSERT_TRUE(store.removePasswordCalled);
-    TEST_ASSERT_FALSE(store.passwordPresent);
-    TEST_ASSERT_TRUE(store.commitCalled);
+    const LoadedCredential loaded = WifiCredentialLogic::load(store);
+    TEST_ASSERT_TRUE(loaded.credential.ssid.empty());
+    TEST_ASSERT_FALSE(loaded.needsScan);
+    TEST_ASSERT_EQUAL_INT(0, store.writes);
 }
 
-void test_migration_passes_through_a_legacy_raw_psk_unchanged(void) {
+void test_migration_replaces_a_passphrase_with_the_psk(void) {
     FakeWifiCredentialStore store;
-    store.ssid = "home";
-    store.passwordPresent = true;
-    store.password = std::string(64, 'c');
+    store.putLegacy("IEEE", "password");
 
-    TEST_ASSERT_TRUE(WifiCredentialLogic::migrateIfNeeded(store));
-    TEST_ASSERT_EQUAL_STRING(std::string(64, 'c').c_str(), store.storedPsk.c_str());
-    TEST_ASSERT_TRUE(store.removePasswordCalled);
-    TEST_ASSERT_TRUE(store.commitCalled);
+    assertConnectsWith(boot(store, ScanVerdict::PskCapable), "IEEE", kIeeePsk);
+    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+    assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", kIeeePsk);
 }
 
-void test_migration_leaves_password_in_place_when_ssid_missing(void) {
-    FakeWifiCredentialStore store;
-    store.passwordPresent = true;
-    store.password = "password";
-    // ssid left empty
+void test_migration_stores_a_legacy_raw_psk_of_either_case(void) {
+    for (const char c : {'c', 'C'}) {
+        FakeWifiCredentialStore store;
+        store.putLegacy("home", std::string(64, c));
 
-    TEST_ASSERT_FALSE(WifiCredentialLogic::migrateIfNeeded(store));
-    TEST_ASSERT_FALSE(store.pskPresent);
-    TEST_ASSERT_TRUE(store.passwordPresent); // retried on next boot
-    TEST_ASSERT_FALSE(store.removePasswordCalled);
-    TEST_ASSERT_FALSE(store.commitCalled);
+        assertConnectsWith(boot(store, ScanVerdict::PskCapable), "home", std::string(64, 'c'));
+        assertOnlyPskStored(store, "home", std::string(64, 'c'));
+    }
+}
+
+void test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("IEEE", "password");
+
+    assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", "password");
+    TEST_ASSERT_EQUAL_INT(0, store.writes);
+    TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).needsScan);
+
+    boot(store, ScanVerdict::PskCapable);
+    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+}
+
+void test_wpa3_only_network_keeps_the_passphrase_without_rescanning(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("IEEE", "password");
+
+    assertConnectsWith(boot(store, ScanVerdict::SaeOnly), "IEEE", "password");
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+    const LoadedCredential next = WifiCredentialLogic::load(store);
+    TEST_ASSERT_FALSE(next.needsScan);
+    assertConnectsWith(next.credential, "IEEE", "password");
+}
+
+void test_open_and_short_wep_credentials_are_used_as_stored_without_scanning(void) {
+    for (const char* password : {"", "abcde"}) {
+        FakeWifiCredentialStore store;
+        store.putLegacy("cafe", password);
+
+        const LoadedCredential loaded = WifiCredentialLogic::load(store);
+        TEST_ASSERT_FALSE(loaded.needsScan);
+        assertConnectsWith(loaded.credential, "cafe", password);
+        TEST_ASSERT_EQUAL_INT(0, store.writes);
+    }
+}
+
+void test_passphrase_shaped_wep_keys_are_kept_as_stored(void) {
+    for (const char* password : {"abcdefghijklm", "0123456789", "0123456789abcdef0123456789"}) {
+        FakeWifiCredentialStore store;
+        store.putLegacy("old-router", password);
+
+        assertConnectsWith(boot(store, ScanVerdict::Unsupported), "old-router", password);
+        TEST_ASSERT_EQUAL_STRING(password, store.get(CredentialKey::Password).c_str());
+        TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+        TEST_ASSERT_FALSE(WifiCredentialLogic::load(store).needsScan);
+    }
+}
+
+void test_provisioning_an_open_network_replaces_a_stored_psk(void) {
+    FakeWifiCredentialStore store;
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+
+    WifiCredentialLogic::persist(store, "cafe", "", ScanVerdict::NotFound);
+
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+    assertConnectsWith(boot(store, ScanVerdict::NotFound), "cafe", "");
+}
+
+void test_provisioning_an_unseen_network_is_migrated_on_a_later_boot(void) {
+    FakeWifiCredentialStore store;
+    assertConnectsWith(
+        WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::NotFound), "IEEE", "password");
+
+    boot(store, ScanVerdict::PskCapable);
+    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+}
+
+void test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphrase(void) {
+    FakeWifiCredentialStore store;
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::SaeOnly);
+
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+    assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", "password");
+}
+
+void test_failed_psk_write_never_erases_the_password(void) {
+    for (const CredentialKey failing : {CredentialKey::Psk, CredentialKey::PskSsid}) {
+        FakeWifiCredentialStore store;
+        store.putLegacy("IEEE", "password");
+        store.failingWrites.insert(failing);
+
+        assertConnectsWith(boot(store, ScanVerdict::PskCapable), "IEEE", "password");
+        TEST_ASSERT_EQUAL_STRING("password", store.get(CredentialKey::Password).c_str());
+        TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).needsScan);
+    }
+}
+
+// (a) power lost between storing the PSK and erasing the password
+void test_boot_erases_a_password_left_next_to_its_psk(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("IEEE", "password");
+    store.values[CredentialKey::Psk] = kIeeePsk;
+    store.values[CredentialKey::PskSsid] = "IEEE";
+
+    const LoadedCredential loaded = WifiCredentialLogic::load(store);
+
+    TEST_ASSERT_FALSE(loaded.needsScan);
+    assertConnectsWith(loaded.credential, "IEEE", kIeeePsk);
+    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+}
+
+// (b) migration fails, then the user provisions new credentials
+void test_provisioning_after_a_failed_migration_erases_the_old_password(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("old-home", "old-passphrase");
+    boot(store, ScanVerdict::NotFound);
+
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+
+    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+}
+
+// (c) OTA downgrade writes new credentials, then re-upgrade
+void test_reupgrade_prefers_downgrade_credentials_over_a_stale_psk(void) {
+    for (const char* ssid : {"new-home", "old-home"}) {
+        FakeWifiCredentialStore store;
+        WifiCredentialLogic::persist(store, "old-home", "old-passphrase", ScanVerdict::PskCapable);
+        store.putLegacy(ssid, "password");
+
+        const LoadedCredential loaded = WifiCredentialLogic::load(store);
+        TEST_ASSERT_TRUE(loaded.needsScan);
+        TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+        assertConnectsWith(loaded.credential, ssid, "password");
+
+        const Credential migrated = WifiCredentialLogic::migrate(store, ScanVerdict::PskCapable);
+        std::string expected;
+        TEST_ASSERT_TRUE(WifiCredentialLogic::derivePskHex("password", ssid, expected));
+        assertConnectsWith(migrated, ssid, expected);
+        assertOnlyPskStored(store, ssid, expected);
+    }
+}
+
+void test_wifi_reset_by_downgraded_firmware_drops_the_psk(void) {
+    FakeWifiCredentialStore store;
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+    store.values.erase(CredentialKey::Ssid);
+
+    TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).credential.ssid.empty());
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
 }
 
 void setUp() {}
@@ -187,19 +336,31 @@ void tearDown() {}
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_classify_exact_64_lowercase_hex_is_raw_psk);
-    RUN_TEST(test_classify_64_chars_but_not_all_hex_is_invalid);
+    RUN_TEST(test_classify_64_hex_in_either_case_is_raw_psk);
+    RUN_TEST(test_classify_values_that_can_never_connect_are_invalid);
     RUN_TEST(test_classify_8_to_63_chars_is_passphrase_regardless_of_content);
-    RUN_TEST(test_classify_out_of_range_lengths_are_invalid);
+    RUN_TEST(test_classify_short_values_are_unconvertible);
     RUN_TEST(test_pbkdf2_matches_ieee_802_11i_annex_h_vector);
     RUN_TEST(test_pbkdf2_matches_second_independently_computed_vector);
-    RUN_TEST(test_resolve_passes_raw_psk_through_unchanged);
+    RUN_TEST(test_resolve_lowercases_a_raw_psk);
     RUN_TEST(test_resolve_derives_from_passphrase);
-    RUN_TEST(test_resolve_rejects_invalid_format);
-    RUN_TEST(test_migration_noop_when_no_credentials_stored);
-    RUN_TEST(test_migration_noop_when_already_migrated);
-    RUN_TEST(test_migration_derives_psk_from_legacy_passphrase_and_erases_it);
-    RUN_TEST(test_migration_passes_through_a_legacy_raw_psk_unchanged);
-    RUN_TEST(test_migration_leaves_password_in_place_when_ssid_missing);
+    RUN_TEST(test_resolve_rejects_unconvertible_and_invalid_values);
+    RUN_TEST(test_auth_mode_decides_which_form_is_stored);
+    RUN_TEST(test_a_wpa3_only_access_point_wins_over_others_with_the_same_ssid);
+    RUN_TEST(test_boot_without_credentials_writes_nothing);
+    RUN_TEST(test_migration_replaces_a_passphrase_with_the_psk);
+    RUN_TEST(test_migration_stores_a_legacy_raw_psk_of_either_case);
+    RUN_TEST(test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found);
+    RUN_TEST(test_wpa3_only_network_keeps_the_passphrase_without_rescanning);
+    RUN_TEST(test_open_and_short_wep_credentials_are_used_as_stored_without_scanning);
+    RUN_TEST(test_passphrase_shaped_wep_keys_are_kept_as_stored);
+    RUN_TEST(test_provisioning_an_open_network_replaces_a_stored_psk);
+    RUN_TEST(test_provisioning_an_unseen_network_is_migrated_on_a_later_boot);
+    RUN_TEST(test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphrase);
+    RUN_TEST(test_failed_psk_write_never_erases_the_password);
+    RUN_TEST(test_boot_erases_a_password_left_next_to_its_psk);
+    RUN_TEST(test_provisioning_after_a_failed_migration_erases_the_old_password);
+    RUN_TEST(test_reupgrade_prefers_downgrade_credentials_over_a_stale_psk);
+    RUN_TEST(test_wifi_reset_by_downgraded_firmware_drops_the_psk);
     return UNITY_END();
 }

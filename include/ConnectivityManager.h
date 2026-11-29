@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConnectivityState.h"
+#include "WifiCredentialLogic.h"
 #include <Arduino.h>
 #include <time.h>
 
@@ -15,7 +16,8 @@ public:
     // Returns true and fills outTime if valid time is available.
     bool tick(tm& outTime);
 
-    // Called from BLE. Stores credentials, persists to NVS, starts WiFi.begin().
+    // Called from BLE. Persists the credentials and connects, after scanning for
+    // the network's auth mode if the value could be turned into a PSK.
     // Non-blocking — returns immediately.
     void applyCredentials(const String& ssid, const String& password);
 
@@ -42,12 +44,13 @@ private:
     const char* _ntpServer = nullptr;
     const char* _tzInfo = nullptr;
 
-    // Credentials. _psk is the 64-hex WPA2 PSK handed to WiFi.begin() and
-    // persisted in NVS (stage 1 of the WiFi credential security plan: see
-    // AGENTS.md); it is never the plaintext passphrase.
-    String _ssid;
-    String _psk;
-    bool _hasCredentials = false;
+    // Credentials to connect with; an empty SSID means unprovisioned.
+    WifiCredentialLogic::Credential _credential;
+
+    // Credentials waiting for the auth-mode scan of their SSID.
+    enum class PendingSource : uint8_t { NONE, STORED, PROVISIONED };
+    PendingSource _pendingSource = PendingSource::NONE;
+    WifiCredentialLogic::Credential _pending;
 
     // State machine
     ConnectivityState _state = ConnectivityState::DISCONNECTED;
@@ -66,18 +69,22 @@ private:
     static constexpr uint32_t NTP_SYNC_INTERVAL_MS = 3600000; // 1 hour
     static constexpr int MIN_VALID_YEAR = 116; // 2016 - 1900
 
-    // WiFi scan
-    bool _scanActive = false;
-    bool _scanRequested = false;
-    bool _scanComplete = false;
-    int _scanResultCount = -1;
+    // WiFi scan: one radio, shared by the BLE network list and the auth-mode scan
+    enum class BleScan : uint8_t { IDLE, REQUESTED, RUNNING, DONE };
+    BleScan _bleScan = BleScan::IDLE;
+    int _bleScanResultCount = 0;
+    bool _credentialScanRunning = false;
+    String _credentialScanSsid;
 
     // Internal helpers
+    void _advanceScan();
+    void _finishCredentialScan(int networkCount);
+    void _advanceConnection();
+    void _disconnect();
+    void _connect();
     void _startConnect();
     bool _isWiFiConnected();
     void _configureNtp();
     bool _checkTimeValid();
-    void _migrateCredentialsIfNeeded();
     void _loadCredentials();
-    void _persistCredentials();
 };

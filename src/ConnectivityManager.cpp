@@ -2,36 +2,61 @@
 #include "WifiCredentialLogic.h"
 #include <WiFi.h>
 #include <Preferences.h>
+#include <esp_wifi.h>
 
 namespace {
 
 constexpr const char* kCredentialsNamespace = "credentials";
-constexpr const char* kSsidKey = "ssid";
-constexpr const char* kPasswordKey = "password"; // legacy plaintext; migrated away, see WifiCredentialLogic::migrateIfNeeded
-constexpr const char* kPskKey = "psk";
 
-// Adapts Preferences to IWifiCredentialStore so the stage-1 migration
-// decision (WifiCredentialLogic::migrateIfNeeded) runs against real NVS
-// here and against a fake in-memory store in test/test_wifi_credential_logic.
+constexpr bool mirrors(WifiCredentialLogic::ApAuthMode mode, wifi_auth_mode_t idfMode) {
+    return static_cast<int>(mode) == static_cast<int>(idfMode);
+}
+using WifiCredentialLogic::ApAuthMode;
+static_assert(mirrors(ApAuthMode::Open, WIFI_AUTH_OPEN) && mirrors(ApAuthMode::Wep, WIFI_AUTH_WEP)
+    && mirrors(ApAuthMode::WpaPsk, WIFI_AUTH_WPA_PSK) && mirrors(ApAuthMode::Wpa2Psk, WIFI_AUTH_WPA2_PSK)
+    && mirrors(ApAuthMode::WpaWpa2Psk, WIFI_AUTH_WPA_WPA2_PSK)
+    && mirrors(ApAuthMode::Wpa2Enterprise, WIFI_AUTH_WPA2_ENTERPRISE)
+    && mirrors(ApAuthMode::Wpa3Psk, WIFI_AUTH_WPA3_PSK)
+    && mirrors(ApAuthMode::Wpa2Wpa3Psk, WIFI_AUTH_WPA2_WPA3_PSK), "ApAuthMode out of sync");
+
+const char* nvsKey(CredentialKey key) {
+    switch (key) {
+    case CredentialKey::Ssid:     return "ssid";
+    case CredentialKey::Password: return "password";
+    case CredentialKey::Psk:      return "psk";
+    case CredentialKey::PskSsid:  return "psk_ssid";
+    case CredentialKey::KeepSsid: return "keep_ssid";
+    }
+    return "";
+}
+
+// Adapts Preferences to IWifiCredentialStore so the storage decisions
+// (WifiCredentialLogic) run against real NVS here and against a fake
+// in-memory store in test/test_wifi_credential_logic. Preferences commits
+// every put and remove.
 class PreferencesWifiCredentialStore final : public IWifiCredentialStore {
 public:
-    explicit PreferencesWifiCredentialStore(Preferences& prefs) : _prefs(prefs) {}
+    PreferencesWifiCredentialStore() { _prefs.begin(kCredentialsNamespace, false); }
+    ~PreferencesWifiCredentialStore() override { _prefs.end(); }
 
-    bool hasPassword() const override { return _prefs.isKey(kPasswordKey); }
-    bool hasPsk() const override { return _prefs.isKey(kPskKey); }
-    std::string getSsid() const override { return std::string(_prefs.getString(kSsidKey, "").c_str()); }
-    std::string getPassword() const override { return std::string(_prefs.getString(kPasswordKey, "").c_str()); }
+    bool has(CredentialKey key) const override { return _prefs.isKey(nvsKey(key)); }
 
-    void putPsk(const std::string& pskHex) override { _prefs.putString(kPskKey, pskHex.c_str()); }
-    void removePassword() override { _prefs.remove(kPasswordKey); }
-    // Preferences::putString()/remove() already call nvs_commit() after
-    // every write (see Arduino-ESP32's Preferences.cpp), so there is
-    // nothing left to flush here; this no-op keeps the migration contract
-    // (derive, store, erase, commit) explicit at the call site.
-    void commit() override {}
+    std::string get(CredentialKey key) const override {
+        if (!has(key)) return std::string();
+        return std::string(_prefs.getString(nvsKey(key), "").c_str());
+    }
+
+    bool put(CredentialKey key, const std::string& value) override {
+        return _prefs.putString(nvsKey(key), value.c_str()) == value.size()
+            && has(key) && get(key) == value;
+    }
+
+    void remove(CredentialKey key) override {
+        if (has(key)) _prefs.remove(nvsKey(key));
+    }
 
 private:
-    Preferences& _prefs;
+    mutable Preferences _prefs;
 };
 
 } // namespace
@@ -40,52 +65,108 @@ void ConnectivityManager::begin(const char* ntpServer, const char* tzInfo) {
     _ntpServer = ntpServer;
     _tzInfo = tzInfo;
 
-    _migrateCredentialsIfNeeded();
     _loadCredentials();
 
-    if (_hasCredentials) {
+    if (_pendingSource == PendingSource::NONE && !_credential.ssid.empty()) {
         _startConnect();
     }
 }
 
 bool ConnectivityManager::tick(tm& outTime) {
-    // Handle async scan lifecycle
-    if (_scanActive && !_scanComplete) {
-        int result = WiFi.scanComplete();
-        if (result >= 0) {
-            _scanComplete = true;
-            _scanResultCount = result;
-        } else if (result == WIFI_SCAN_FAILED) {
-            _scanComplete = true;
-            _scanResultCount = 0;
-        }
-        // While scanning, skip normal WiFi management
-        if (_hasValidTime && _checkTimeValid()) {
-            time_t now = time(nullptr);
-            localtime_r(&now, &outTime);
-            return true;
-        }
-        return false;
+    _advanceScan();
+
+    // Scanning suspends normal WiFi management
+    if (_bleScan == BleScan::IDLE && !_credentialScanRunning) {
+        _advanceConnection();
     }
 
-    // If scan results were consumed, reconnect
-    if (_scanActive && _scanComplete && _scanResultCount == -2) {
-        _scanActive = false;
-        _scanComplete = false;
-        if (_hasCredentials) {
-            _startConnect();
+    // Return current time if valid
+    if (_hasValidTime) {
+        time_t now = time(nullptr);
+        localtime_r(&now, &outTime);
+        return true;
+    }
+    return false;
+}
+
+void ConnectivityManager::_advanceScan() {
+    if (_credentialScanRunning) {
+        const int result = WiFi.scanComplete();
+        if (result != WIFI_SCAN_RUNNING) {
+            _finishCredentialScan(result);
         }
+        return;
     }
 
-    // WiFi state machine
+    switch (_bleScan) {
+    case BleScan::IDLE:
+        if (_pendingSource != PendingSource::NONE) {
+            _disconnect();
+            delay(100);  // Brief settle time for WiFi state
+            _credentialScanSsid = _pending.ssid.c_str();
+            WiFi.scanNetworks(true, true, false, 300, 0, _credentialScanSsid.c_str());
+            _credentialScanRunning = true;
+        }
+        break;
+
+    case BleScan::REQUESTED:
+        _disconnect();
+        delay(100);  // Brief settle time for WiFi state
+        WiFi.scanNetworks(true);  // async = true
+        _bleScan = BleScan::RUNNING;
+        break;
+
+    case BleScan::RUNNING: {
+        const int result = WiFi.scanComplete();
+        if (result != WIFI_SCAN_RUNNING) {
+            _bleScanResultCount = result >= 0 ? result : 0;
+            _bleScan = BleScan::DONE;
+        }
+        break;
+    }
+
+    case BleScan::DONE:
+        break;
+    }
+}
+
+void ConnectivityManager::_finishCredentialScan(int networkCount) {
+    _credentialScanRunning = false;
+
+    if (_pendingSource == PendingSource::NONE || _credentialScanSsid != _pending.ssid.c_str()) {
+        WiFi.scanDelete();
+        return;
+    }
+
+    WifiCredentialLogic::ScanVerdict verdict = WifiCredentialLogic::ScanVerdict::NotFound;
+    for (int i = 0; i < networkCount; i++) {
+        if (WiFi.SSID(i) == _credentialScanSsid) {
+            verdict = WifiCredentialLogic::addAccessPoint(
+                verdict, static_cast<WifiCredentialLogic::ApAuthMode>(WiFi.encryptionType(i)));
+        }
+    }
+    WiFi.scanDelete();
+
+    {
+        PreferencesWifiCredentialStore store;
+        _credential = _pendingSource == PendingSource::STORED
+            ? WifiCredentialLogic::migrate(store, verdict)
+            : WifiCredentialLogic::persist(store, _pending.ssid, _pending.secret, verdict);
+    }
+    _pendingSource = PendingSource::NONE;
+    _pending = {};
+    _startConnect();
+}
+
+void ConnectivityManager::_advanceConnection() {
     switch (_state) {
     case ConnectivityState::DISCONNECTED:
         if (_connectRequested) {
             _connectRequested = false;
-            WiFi.begin(_ssid.c_str(), _psk.c_str());
+            _connect();
             _connectStartMs = millis();
             _state = ConnectivityState::CONNECTING;
-        } else if (_hasCredentials && !_scanActive) {
+        } else if (!_credential.ssid.empty()) {
             // Auto-reconnect with cooldown
             uint32_t now = millis();
             if (now - _lastConnectAttemptMs >= RECONNECT_COOLDOWN_MS) {
@@ -131,38 +212,36 @@ bool ConnectivityManager::tick(tm& outTime) {
         }
         break;
     }
-
-    // Return current time if valid
-    if (_hasValidTime) {
-        time_t now = time(nullptr);
-        localtime_r(&now, &outTime);
-        return true;
-    }
-    return false;
 }
 
 void ConnectivityManager::applyCredentials(const String& ssid, const String& password) {
-    // The value arriving over CONF_PASSWORD_UUID may be a raw 64-hex PSK
-    // (app already derived it) or a plaintext passphrase (pre-stage-1 app),
-    // so it is resolved to a PSK here before anything is persisted or
-    // handed to WiFi.begin() (stage 1 of the WiFi credential security
-    // plan: see AGENTS.md). An unresolvable value leaves prior credentials
-    // untouched rather than overwriting them with something unusable.
-    std::string pskHex;
-    if (!WifiCredentialLogic::resolvePskHex(std::string(password.c_str()), std::string(ssid.c_str()), pskHex)) {
+    const std::string newSsid(ssid.c_str());
+    const std::string newPassword(password.c_str());
+
+    if (WifiCredentialLogic::classify(newPassword) == WifiCredentialLogic::CredentialFormat::Invalid) {
         Serial.println("ConnectivityManager: Rejected credentials write (invalid password format)");
         return;
     }
 
-    _ssid = ssid;
-    _psk = String(pskHex.c_str());
-    _hasCredentials = true;
+    _disconnect();
 
-    _persistCredentials();
+    if (WifiCredentialLogic::needsScan(newSsid, newPassword)) {
+        _credential = {};
+        _pending = {newSsid, newPassword};
+        _pendingSource = PendingSource::PROVISIONED;
+        return;
+    }
 
-    // Start connection immediately
-    WiFi.disconnect();
-    _startConnect();
+    _pending = {};
+    _pendingSource = PendingSource::NONE;
+    {
+        PreferencesWifiCredentialStore store;
+        _credential = WifiCredentialLogic::persist(
+            store, newSsid, newPassword, WifiCredentialLogic::ScanVerdict::NotFound);
+    }
+    if (!_credential.ssid.empty()) {
+        _startConnect();
+    }
 }
 
 ConnectivityState ConnectivityManager::getState() const {
@@ -174,30 +253,45 @@ bool ConnectivityManager::hasValidTime() const {
 }
 
 void ConnectivityManager::startAsyncScan() {
-    if (_scanActive) return;
-
-    _scanActive = true;
-    _scanComplete = false;
-    _scanResultCount = -1;
-
-    // Disconnect WiFi for scanning
-    WiFi.disconnect();
-    if (_state != ConnectivityState::DISCONNECTED) {
-        _state = ConnectivityState::DISCONNECTED;
+    if (_bleScan == BleScan::IDLE) {
+        _bleScan = BleScan::REQUESTED;
     }
-
-    delay(100);  // Brief settle time for WiFi state
-    WiFi.scanNetworks(true);  // async = true
 }
 
 int ConnectivityManager::checkScanResults() {
-    if (!_scanActive) return -2;
-    if (!_scanComplete) return -1;
+    if (_bleScan == BleScan::IDLE) return -2;
+    if (_bleScan != BleScan::DONE) return -1;
 
-    int count = _scanResultCount;
-    // Mark as consumed — next tick() will trigger reconnection
-    _scanResultCount = -2;
-    return count;
+    _bleScan = BleScan::IDLE;
+    if (!_credential.ssid.empty()) {
+        _startConnect();
+    }
+    return _bleScanResultCount;
+}
+
+void ConnectivityManager::_disconnect() {
+    WiFi.disconnect();
+    _state = ConnectivityState::DISCONNECTED;
+    _connectRequested = false;
+}
+
+void ConnectivityManager::_connect() {
+    const char* ssid = _credential.ssid.c_str();
+    const char* secret = _credential.secret.c_str();
+    const bool rawPsk = WifiCredentialLogic::classify(_credential.secret)
+        == WifiCredentialLogic::CredentialFormat::RawPsk;
+
+    WiFi.setAutoReconnect(!rawPsk);
+    if (!rawPsk) {
+        WiFi.begin(ssid, secret);
+        return;
+    }
+
+    WiFi.begin(ssid, secret, 0, nullptr, false);
+    if (esp_wifi_disable_pmf_config(WIFI_IF_STA) != ESP_OK) {
+        Serial.println("ConnectivityManager: Could not disable PMF");
+    }
+    esp_wifi_connect();
 }
 
 void ConnectivityManager::_startConnect() {
@@ -225,52 +319,27 @@ bool ConnectivityManager::_checkTimeValid() {
 }
 
 void ConnectivityManager::clearCredentials() {
-    _ssid = "";
-    _psk = "";
-    _hasCredentials = false;
+    _credential = {};
+    _pending = {};
+    _pendingSource = PendingSource::NONE;
 
     Preferences prefs;
     prefs.begin(kCredentialsNamespace, false);
-    prefs.remove(kSsidKey);
-    prefs.remove(kPasswordKey);
-    prefs.remove(kPskKey);
+    prefs.clear();
     prefs.end();
 
-    WiFi.disconnect();
-    _state = ConnectivityState::DISCONNECTED;
+    _disconnect();
     _hasValidTime = false;
-    _connectRequested = false;
     Serial.println("ConnectivityManager: WiFi credentials cleared");
 }
 
-void ConnectivityManager::_migrateCredentialsIfNeeded() {
-    Preferences prefs;
-    prefs.begin(kCredentialsNamespace, false);
-    PreferencesWifiCredentialStore store(prefs);
-    if (!WifiCredentialLogic::migrateIfNeeded(store)) {
-        Serial.println("ConnectivityManager: Could not migrate legacy password to PSK (missing SSID?)");
-    }
-    prefs.end();
-}
-
 void ConnectivityManager::_loadCredentials() {
-    Preferences prefs;
-    prefs.begin(kCredentialsNamespace, true);  // read-only
+    PreferencesWifiCredentialStore store;
+    const WifiCredentialLogic::LoadedCredential loaded = WifiCredentialLogic::load(store);
 
-    _ssid = prefs.getString(kSsidKey, "");
-    _psk = prefs.getString(kPskKey, "");
-
-    prefs.end();
-
-    _hasCredentials = _ssid.length() > 0 && _psk.length() > 0;
-}
-
-void ConnectivityManager::_persistCredentials() {
-    Preferences prefs;
-    prefs.begin(kCredentialsNamespace, false);
-
-    prefs.putString(kSsidKey, _ssid);
-    prefs.putString(kPskKey, _psk);
-
-    prefs.end();
+    _credential = loaded.credential;
+    if (loaded.needsScan) {
+        _pending = loaded.credential;
+        _pendingSource = PendingSource::STORED;
+    }
 }

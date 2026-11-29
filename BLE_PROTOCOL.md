@@ -34,10 +34,14 @@ Existing characteristic UUIDs and behavior are unchanged.
 
 ## WiFi password
 
-The password characteristic (`4fafff03-...`) now also accepts a 64-lowercase-hex-character
-value, treated as a raw WPA2 PSK instead of a plaintext passphrase (stage 1 of the WiFi
-credential security plan). Existing behavior for a plaintext passphrase (8-63 characters)
-is unchanged.
+The password characteristic (`4fafff03-...`) also accepts a 64-hex-character value
+(either case), treated as a raw WPA2 PSK instead of a plaintext passphrase (stage 1 of
+the WiFi credential security plan). A plaintext passphrase (8-63 characters) and shorter
+values (empty for an open network, short WEP keys) are accepted as before.
+
+Known limitation: a rejected password write (longer than 64 characters, or 64 characters
+that are not valid hex) is not surfaced to the app beyond the serial log. The app should
+validate the value's shape itself before writing it.
 
 ## GATT service cache invalidation
 

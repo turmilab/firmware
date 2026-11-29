@@ -26,7 +26,7 @@ script arguments). CI and release run this check before release signing.
 
 No test infrastructure exists for the ESP32 target itself. There is one host-side (`native`)
 PlatformIO test env for the pure-logic modules (`OtaImageVerifier`, `BleAuthFailurePolicy`,
-`OtaUpdater`, `DeviceNameLogic`, `ServiceChangeLogic`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
+`OtaUpdater`, `DeviceNameLogic`, `ServiceChangeLogic`, `WifiCredentialLogic`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
 pre-build configuration explicitly selects the source needed by each suite, so hardware-dependent
 sources cannot silently enter the native build:
 
@@ -41,7 +41,7 @@ Pull requests and pushes to `main` run native tests and an `esp32dev` build in
 
 ## Architecture
 
-The firmware is split into nine modules with a thin orchestrator:
+The firmware is split into ten modules with a thin orchestrator:
 
 ### Modules
 
@@ -50,6 +50,8 @@ The firmware is split into nine modules with a thin orchestrator:
 - **ConnectivityManager** (`include/ConnectivityManager.h`, `src/ConnectivityManager.cpp`) — Owns WiFi connection lifecycle (non-blocking reconnect with 30s cooldown), NTP time sync (background SNTP polling), credential persistence (NVS), and async WiFi scanning. 8 public methods: `begin()`, `tick()`, `applyCredentials()`, `clearCredentials()`, `getState()`, `hasValidTime()`, `startAsyncScan()`, `checkScanResults()`.
 
 - **BLEConfigInterface** (`include/BLEConfigInterface.h`, `src/BLEConfigInterface.cpp`) — Owns the entire BLE stack: server, service, 14 characteristics (confState, SSID, password, scanState, scanList, brightness, firmwareVersion, otaControl, rainbow, schedule, separatorConfig, wifiReset, deviceName, deviceNameControl), callback dispatch. BLE callbacks stage values in private fields; `tick()` dispatches to ConnectivityManager and TimeDisplay (cross-task safe). Non-blocking scan state machine with chunked 20-byte notifications. For OTA, it tears down BLE to free ~60-80KB heap for TLS, then drives `OtaUpdater` through real WiFi, flash, mbedTLS, display, and restart adapters. 3 public methods: `begin()`, `tick()`, `isClientConnected()`.
+
+- **WifiCredentialLogic** (`include/WifiCredentialLogic.h`, `src/WifiCredentialLogic.cpp`) - Arduino-free decisions for what WiFi credential to persist and connect with, over the injected `IWifiCredentialStore`. Host-testable - see `test/test_wifi_credential_logic`.
 
 - **ILedStrip / NeoPixelAdapter** (`include/ILedStrip.h`, `include/NeoPixelAdapter.h`, `src/NeoPixelAdapter.cpp`) — Abstract LED strip interface (`setPixelColor`, `show`, `setBrightness`, `clear`) with Adafruit NeoPixel adapter. Enables testing without hardware.
 
@@ -85,6 +87,7 @@ TimeDisplay → TimeDisplayLogic
 TimeDisplay → ILedStrip
 TimeDisplay → IMonotonicClock / IDisplaySettingsStore
 TimeDisplayPlatform → Arduino / Preferences
+ConnectivityManager → WifiCredentialLogic → IWifiCredentialStore
 ConnectivityManager and TimeDisplay have no knowledge of BLE.
 ```
 
@@ -105,7 +108,7 @@ ConnectivityManager and TimeDisplay have no knowledge of BLE.
 - OTA TLS: the firmware download verifies GitHub's certificate chain against pinned roots in `include/GitHubRootCerts.h` (Sectigo E46/R46 + ISRG X1/X2) via `setCACert()` — no `setInsecure()`. Fails closed if validation fails. Update the header if GitHub rotates roots.
 - OTA image signing (defense-in-depth, independent of the TLS check above): `OtaUpdater` streams `firmware.bin` in a single HTTP GET, feeding each chunk to both `Update.write()` (flash) and a running SHA-256 hash - the same bytes are hashed and written, so there is no gap between "verified" and "flashed" content. `Update.end()` (which activates the image) is only called after the production adapter delegates to `OtaImageVerifier::verify()` against the public key embedded in `include/OtaSigningKey.h`; on failure `Update.abort()` leaves the previous firmware bootable. The signature itself is fetched separately from `<firmware-url>.sig` (small, not the flashed content, so no TOCTOU risk there). The transaction tests in `test/test_ota_updater` prove the fail-closed ordering and restart behavior; `test/test_ota_image_verifier` also checks that the embedded key parses as RSA-2048. Signing happens in `.github/workflows/release.yml` via `scripts/sign_firmware.py`, using the `OTA_SIGNING_PRIVATE_KEY` GitHub Actions secret (never committed). See `SECURITY_REVIEW.md` Finding 3.
 - Releases are built and signed by `.github/workflows/release.yml` on `v*.*.*` tag push — do not publish `firmware.bin` manually; an unsigned binary won't be accepted by devices running this firmware or later.
-- WiFi credentials stored in NVS via Preferences (namespace: "credentials", keys `ssid`/`psk`). Only the derived 64-hex WPA2 PSK is persisted, never the plaintext passphrase (`WifiCredentialLogic`, stage 1 of the WiFi credential security plan): the password characteristic accepts either a raw PSK or a passphrase and the firmware derives the PSK on-device (PBKDF2-HMAC-SHA1/mbedtls) when needed. A device with a pre-stage-1 legacy plaintext `password` key migrates automatically on the next boot (`ConnectivityManager::begin()`): the PSK is derived, stored under `psk`, and `password` is erased. Old plaintext can still linger in stale, not-yet-reused NVS flash pages after migration until flash encryption (a possible future stage) is in place.
+- WiFi credentials stored in NVS via Preferences (namespace: "credentials"; `CredentialKey` in `include/WifiCredentialStore.h`). For WPA2-PSK and WPA2/WPA3-transition networks only the derived PSK is persisted; the password is kept as received for WPA3-only (SAE needs the passphrase), open, WEP and other networks, and while the SSID has not been seen by the auth-mode scan (retried each boot). Storage and cleanup rules live in `WifiCredentialLogic`. A raw PSK connects with PMF disabled so SAE cannot be selected, therefore: a router later reconfigured to WPA3-only requires reprovisioning, and a WPA2 network that makes PMF mandatory cannot be joined with a PSK. Old plaintext can linger in stale NVS flash pages until flash encryption (a possible future stage) is in place.
 - NTP server: `de.pool.ntp.org`, timezone: CET/CEST
 - Partition scheme: `partitions_ota.csv` (dual OTA partitions — `ota_0` and `ota_1` at ~1.8MB each, enables over-the-air updates)
 - Flash budget is tight (~95% of the OTA partition used as of this writing — see `scripts/check_flash_budget.py` under Build Commands above). The OTA image-signing addition (OtaImageVerifier + embedded public key + single-fetch hash-while-flash, now in `OtaUpdater::perform()`) net *reduced* flash usage by ~7.8KB versus pre-#17: it replaced `HTTPUpdate` with direct `Update.h` calls (dropping the now-unused `HTTPUpdate` library), and mbedtls's PK/RSA/hash code was already linked in via `WiFiClientSecure`'s TLS stack, so RSA verification itself added only ~3.3KB gross. Re-measure before adding more code near this ceiling.

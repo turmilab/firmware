@@ -7,35 +7,71 @@
 #include <string>
 
 // WiFi credential handling for stage 1 of the WiFi credential security plan:
-// the firmware persists only the derived WPA2 PSK, never the plaintext
-// passphrase. The passphrase-to-PSK derivation already happens in the app
-// (turmilab/app); this module also derives it on the device so that pre-
-// stage-1 app versions, which still send the plaintext passphrase over
-// CONF_PASSWORD_UUID, keep working. See AGENTS.md and BLE_PROTOCOL.md for
-// the storage/wire contract.
+// for networks that can authenticate with it, the firmware persists only the
+// derived WPA2 PSK, never the plaintext passphrase. The passphrase-to-PSK
+// derivation happens in the app (turmilab/app); this module also derives it on
+// the device so that already provisioned devices migrate and pre-stage-1 app
+// versions keep working. See AGENTS.md and BLE_PROTOCOL.md for the
+// storage/wire contract.
 //
-// Pure functions, no Arduino/ESP-IDF dependency beyond mbedtls —
+// A WPA3-only (SAE-only) network needs the passphrase itself, so it is kept
+// there. If a router is reconfigured to WPA3-only after a PSK was stored, the
+// device has to be reprovisioned.
+//
+// Pure functions, no Arduino/ESP-IDF dependency beyond mbedtls -
 // host-testable, see test/test_wifi_credential_logic.
 namespace WifiCredentialLogic {
 
 constexpr size_t kPskHexLength = 64;
 constexpr size_t kPskBytes = 32;
 constexpr size_t kMinPassphraseLength = 8;
-constexpr size_t kMaxPassphraseLength = 63;
 constexpr uint32_t kPbkdf2Iterations = 4096;
 
 enum class CredentialFormat : uint8_t {
-    Invalid,
-    RawPsk,     // exactly 64 lowercase hex characters
-    Passphrase, // 8-63 characters: anything else of valid WPA2 length
+    Invalid,       // longer than 64, or 64 characters that are not all hex
+    Unconvertible, // shorter than a passphrase: open network or short WEP key
+    RawPsk,        // exactly 64 hex characters, either case
+    Passphrase,    // 8-63 characters
 };
 
-// Classifies a raw value arriving over CONF_PASSWORD_UUID. A 64-character
-// value is a raw PSK only if every character is a lowercase hex digit (WPA2
-// passphrases are capped at 63 characters, so the two formats never
-// overlap). Anything else of valid passphrase length (8-63 characters) is a
-// passphrase, whatever its content; everything else is invalid.
+// Values mirror ESP-IDF's wifi_auth_mode_t (checked in ConnectivityManager.cpp).
+enum class ApAuthMode : uint8_t {
+    Open = 0,
+    Wep = 1,
+    WpaPsk = 2,
+    Wpa2Psk = 3,
+    WpaWpa2Psk = 4,
+    Wpa2Enterprise = 5,
+    Wpa3Psk = 6,
+    Wpa2Wpa3Psk = 7,
+};
+
+// What a scan for one SSID found. Ordered by precedence: when several access
+// points share the SSID, the highest value wins.
+enum class ScanVerdict : uint8_t {
+    NotFound,
+    Unsupported, // keep the value as-is
+    PskCapable,  // store only the PSK
+    SaeOnly,     // keep the passphrase
+};
+
+struct Credential {
+    std::string ssid;
+    std::string secret; // handed to WiFi.begin(): a PSK or the kept password
+};
+
+struct LoadedCredential {
+    Credential credential;
+    bool needsScan;
+};
+
 CredentialFormat classify(const std::string& value);
+
+// True if the value could be turned into a PSK, so the network's auth mode
+// has to be scanned before deciding what to store.
+bool needsScan(const std::string& ssid, const std::string& value);
+
+ScanVerdict addAccessPoint(ScanVerdict soFar, ApAuthMode authMode);
 
 // Derives the WPA2 PSK as 64 lowercase hex characters:
 // PBKDF2-HMAC-SHA1(passphrase, ssid, 4096 iterations, 32 bytes), per
@@ -43,23 +79,23 @@ CredentialFormat classify(const std::string& value);
 // mbedtls failure.
 bool derivePskHex(const std::string& passphrase, const std::string& ssid, std::string& pskHex);
 
-// Resolves whatever arrived over CONF_PASSWORD_UUID into the 64-hex PSK to
-// persist and hand to WiFi.begin(): passes a raw PSK through unchanged,
-// derives one from a passphrase, and rejects anything else (wrong length,
-// or a 64-character value that is not all hex).
+// Lowercases a raw PSK, derives one from a passphrase, and returns false for
+// anything else.
 bool resolvePskHex(const std::string& value, const std::string& ssid, std::string& pskHex);
 
-// Runs the stage-1 migration on boot: if a legacy plaintext password is
-// stored and no PSK has been persisted yet, resolves it to a PSK (a value
-// that already looks like a raw PSK is passed through unchanged), stores it
-// under the new key, then erases the legacy password and commits. A device
-// that has already migrated, or has no stored password, is left untouched.
-// Returns false only if a password is stored but the PSK could not be
-// resolved (empty SSID, or an mbedtls failure); the legacy password is then
-// left in place so the device can still connect, and migration is retried
-// on the next boot. Old plaintext may still linger in stale, not-yet-
-// reused NVS flash pages after a successful migration until flash
-// encryption (stage 3) is in place — see AGENTS.md.
-bool migrateIfNeeded(IWifiCredentialStore& store);
+// Reads the stored credential, run on every boot. A stored password is
+// authoritative (it is newer than, or not yet replaced by, any PSK) unless the
+// stored PSK was derived from it, in which case the leftover password is
+// erased. A PSK that does not belong to the stored password is dropped.
+LoadedCredential load(IWifiCredentialStore& store);
+
+// Persists a credential according to the scan verdict and returns what to
+// connect with. The password is erased only after the PSK was stored.
+Credential persist(IWifiCredentialStore& store, const std::string& ssid,
+                   const std::string& password, ScanVerdict verdict);
+
+// Boot-time migration of a stored password once its scan has finished. If the
+// SSID was not found the store is left untouched, to retry on a later boot.
+Credential migrate(IWifiCredentialStore& store, ScanVerdict verdict);
 
 } // namespace WifiCredentialLogic

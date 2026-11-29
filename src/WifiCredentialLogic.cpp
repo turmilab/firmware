@@ -11,8 +11,8 @@
 namespace WifiCredentialLogic {
 namespace {
 
-bool isLowercaseHexDigit(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+bool isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
 void toLowercaseHex(const uint8_t* bytes, size_t len, std::string& out) {
@@ -78,18 +78,42 @@ bool pbkdf2HmacSha1(const std::string& passphrase, const std::string& ssid, uint
 } // namespace
 
 CredentialFormat classify(const std::string& value) {
+    if (value.size() > kPskHexLength) {
+        return CredentialFormat::Invalid;
+    }
     if (value.size() == kPskHexLength) {
         for (const char c : value) {
-            if (!isLowercaseHexDigit(c)) {
+            if (!isHexDigit(c)) {
                 return CredentialFormat::Invalid;
             }
         }
         return CredentialFormat::RawPsk;
     }
-    if (value.size() >= kMinPassphraseLength && value.size() <= kMaxPassphraseLength) {
-        return CredentialFormat::Passphrase;
+    return value.size() >= kMinPassphraseLength ? CredentialFormat::Passphrase
+                                                : CredentialFormat::Unconvertible;
+}
+
+bool needsScan(const std::string& ssid, const std::string& value) {
+    const CredentialFormat format = classify(value);
+    return !ssid.empty()
+        && (format == CredentialFormat::RawPsk || format == CredentialFormat::Passphrase);
+}
+
+ScanVerdict addAccessPoint(ScanVerdict soFar, ApAuthMode authMode) {
+    ScanVerdict found = ScanVerdict::Unsupported;
+    switch (authMode) {
+    case ApAuthMode::Wpa2Psk:
+    case ApAuthMode::WpaWpa2Psk:
+    case ApAuthMode::Wpa2Wpa3Psk:
+        found = ScanVerdict::PskCapable;
+        break;
+    case ApAuthMode::Wpa3Psk:
+        found = ScanVerdict::SaeOnly;
+        break;
+    default:
+        break;
     }
-    return CredentialFormat::Invalid;
+    return found > soFar ? found : soFar;
 }
 
 bool derivePskHex(const std::string& passphrase, const std::string& ssid, std::string& pskHex) {
@@ -105,31 +129,79 @@ bool resolvePskHex(const std::string& value, const std::string& ssid, std::strin
     switch (classify(value)) {
     case CredentialFormat::RawPsk:
         pskHex = value;
+        for (char& c : pskHex) {
+            if (c >= 'A' && c <= 'F') {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
+        }
         return true;
     case CredentialFormat::Passphrase:
         return derivePskHex(value, ssid, pskHex);
-    case CredentialFormat::Invalid:
     default:
         return false;
     }
 }
 
-bool migrateIfNeeded(IWifiCredentialStore& store) {
-    if (!store.hasPassword() || store.hasPsk()) {
-        return true; // nothing to migrate, or already migrated
+LoadedCredential load(IWifiCredentialStore& store) {
+    const std::string ssid = store.get(CredentialKey::Ssid);
+    if (ssid.empty()) {
+        store.remove(CredentialKey::Psk);
+        store.remove(CredentialKey::PskSsid);
+        return {};
     }
 
-    const std::string ssid = store.getSsid();
-    const std::string password = store.getPassword();
+    if (!store.has(CredentialKey::Password)) {
+        if (store.has(CredentialKey::Psk) && store.has(CredentialKey::PskSsid)) {
+            return {{store.get(CredentialKey::PskSsid), store.get(CredentialKey::Psk)}, false};
+        }
+        return {{ssid, ""}, false};
+    }
+
+    const std::string password = store.get(CredentialKey::Password);
+    const bool kept = store.get(CredentialKey::KeepSsid) == ssid;
+    std::string derived;
+    if (!kept && store.get(CredentialKey::PskSsid) == ssid
+        && resolvePskHex(password, ssid, derived) && derived == store.get(CredentialKey::Psk)) {
+        store.remove(CredentialKey::Password);
+        return {{ssid, derived}, false};
+    }
+
+    store.remove(CredentialKey::Psk);
+    store.remove(CredentialKey::PskSsid);
+    return {{ssid, password}, !kept && needsScan(ssid, password)};
+}
+
+Credential persist(IWifiCredentialStore& store, const std::string& ssid,
+                   const std::string& password, ScanVerdict verdict) {
     std::string pskHex;
-    if (ssid.empty() || !resolvePskHex(password, ssid, pskHex)) {
-        return false;
+    if (verdict == ScanVerdict::PskCapable && needsScan(ssid, password)
+        && resolvePskHex(password, ssid, pskHex)
+        && store.put(CredentialKey::Psk, pskHex)
+        && store.put(CredentialKey::PskSsid, ssid)) {
+        store.remove(CredentialKey::KeepSsid);
+        store.remove(CredentialKey::Password);
+        store.put(CredentialKey::Ssid, ssid);
+        return {ssid, pskHex};
     }
 
-    store.putPsk(pskHex);
-    store.removePassword();
-    store.commit();
-    return true;
+    if (store.put(CredentialKey::Ssid, ssid) && store.put(CredentialKey::Password, password)) {
+        store.remove(CredentialKey::Psk);
+        store.remove(CredentialKey::PskSsid);
+        if (verdict == ScanVerdict::SaeOnly || verdict == ScanVerdict::Unsupported) {
+            store.put(CredentialKey::KeepSsid, ssid);
+        } else {
+            store.remove(CredentialKey::KeepSsid);
+        }
+    }
+    return {ssid, password};
+}
+
+Credential migrate(IWifiCredentialStore& store, ScanVerdict verdict) {
+    const LoadedCredential loaded = load(store);
+    if (!loaded.needsScan || verdict == ScanVerdict::NotFound) {
+        return loaded.credential;
+    }
+    return persist(store, loaded.credential.ssid, loaded.credential.secret, verdict);
 }
 
 } // namespace WifiCredentialLogic

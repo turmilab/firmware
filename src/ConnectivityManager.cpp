@@ -295,10 +295,6 @@ void ConnectivityManager::_disconnect() {
 void ConnectivityManager::_connect() {
     const char* ssid = _credential.ssid.c_str();
     const char* secret = _credential.secret.c_str();
-    const bool rawPsk = WifiCredentialLogic::classify(_credential.secret)
-        == WifiCredentialLogic::CredentialFormat::RawPsk;
-
-    WiFi.setAutoReconnect(!rawPsk);
     WiFi.begin(ssid, secret);
 }
 

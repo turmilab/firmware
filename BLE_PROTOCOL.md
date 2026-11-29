@@ -39,9 +39,15 @@ The password characteristic (`4fafff03-...`) also accepts a 64-hex-character val
 the WiFi credential security plan). A plaintext passphrase (8-63 characters) and shorter
 values (empty for an open network, short WEP keys) are accepted as before.
 
-Known limitation: a rejected password write (longer than 64 characters, or 64 characters
-that are not valid hex) is not surfaced to the app beyond the serial log. The app should
-validate the value's shape itself before writing it.
+A raw PSK is only valid for a WPA2-PSK or WPA2/WPA3-transition network. The app sends the
+plaintext passphrase whenever the network's auth mode is unknown or SAE-only (WPA3-only).
+A raw 64-hex PSK is rejected for a network the firmware's scan determines is SAE-only,
+since SAE requires the plaintext passphrase. The stored credential stays unchanged and the
+device reconnects with it.
+
+Known limitation: a rejected password write (longer than 64 characters, 64 characters
+that are not valid hex, or a raw PSK for an SAE-only network) is not surfaced to the app.
+The app should validate the value's shape itself before writing it.
 
 ## GATT service cache invalidation
 

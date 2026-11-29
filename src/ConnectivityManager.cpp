@@ -67,7 +67,7 @@ void ConnectivityManager::begin(const char* ntpServer, const char* tzInfo) {
 
     _loadCredentials();
 
-    if (_pendingSource == PendingSource::NONE && !_credential.ssid.empty()) {
+    if (_pendingSource == PendingSource::NONE) {
         _startConnect();
     }
 }
@@ -224,6 +224,7 @@ void ConnectivityManager::applyCredentials(const String& ssid, const String& pas
     }
 
     _disconnect();
+    _hasValidTime = false;
 
     if (WifiCredentialLogic::needsScan(newSsid, newPassword)) {
         _credential = {};
@@ -239,9 +240,7 @@ void ConnectivityManager::applyCredentials(const String& ssid, const String& pas
         _credential = WifiCredentialLogic::persist(
             store, newSsid, newPassword, WifiCredentialLogic::ScanVerdict::NotFound);
     }
-    if (!_credential.ssid.empty()) {
-        _startConnect();
-    }
+    _startConnect();
 }
 
 ConnectivityState ConnectivityManager::getState() const {
@@ -263,9 +262,7 @@ int ConnectivityManager::checkScanResults() {
     if (_bleScan != BleScan::DONE) return -1;
 
     _bleScan = BleScan::IDLE;
-    if (!_credential.ssid.empty()) {
-        _startConnect();
-    }
+    _startConnect();
     return _bleScanResultCount;
 }
 
@@ -295,6 +292,7 @@ void ConnectivityManager::_connect() {
 }
 
 void ConnectivityManager::_startConnect() {
+    if (_credential.ssid.empty()) return;
     _connectRequested = true;
     _lastConnectAttemptMs = millis();
 }

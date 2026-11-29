@@ -265,6 +265,41 @@ void test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphras
     assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", "password");
 }
 
+void test_provisioning_a_raw_psk_for_a_wpa3_only_network_is_rejected(void) {
+    FakeWifiCredentialStore store;
+    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+    const auto stored = store.values;
+    const int writes = store.writes;
+
+    for (const char c : {'c', 'C'}) {
+        assertConnectsWith(
+            WifiCredentialLogic::persist(store, "wpa3-home", std::string(64, c), ScanVerdict::SaeOnly),
+            "IEEE", kIeeePsk);
+        TEST_ASSERT_TRUE(store.values == stored);
+        TEST_ASSERT_EQUAL_INT(writes, store.writes);
+    }
+}
+
+void test_rejected_raw_psk_leaves_an_unprovisioned_device_unprovisioned(void) {
+    FakeWifiCredentialStore store;
+
+    const Credential credential = WifiCredentialLogic::persist(
+        store, "wpa3-home", std::string(64, 'c'), ScanVerdict::SaeOnly);
+
+    TEST_ASSERT_TRUE(credential.ssid.empty());
+    TEST_ASSERT_EQUAL_INT(0, store.writes);
+}
+
+void test_migration_leaves_a_raw_psk_untouched_on_a_wpa3_only_network(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("wpa3-home", std::string(64, 'C'));
+    const auto stored = store.values;
+
+    assertConnectsWith(boot(store, ScanVerdict::SaeOnly), "wpa3-home", std::string(64, 'C'));
+    TEST_ASSERT_TRUE(store.values == stored);
+    TEST_ASSERT_EQUAL_INT(0, store.writes);
+}
+
 void test_failed_psk_write_never_erases_the_password(void) {
     for (const CredentialKey failing : {CredentialKey::Psk, CredentialKey::PskSsid}) {
         FakeWifiCredentialStore store;
@@ -357,6 +392,9 @@ int main() {
     RUN_TEST(test_provisioning_an_open_network_replaces_a_stored_psk);
     RUN_TEST(test_provisioning_an_unseen_network_is_migrated_on_a_later_boot);
     RUN_TEST(test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphrase);
+    RUN_TEST(test_provisioning_a_raw_psk_for_a_wpa3_only_network_is_rejected);
+    RUN_TEST(test_rejected_raw_psk_leaves_an_unprovisioned_device_unprovisioned);
+    RUN_TEST(test_migration_leaves_a_raw_psk_untouched_on_a_wpa3_only_network);
     RUN_TEST(test_failed_psk_write_never_erases_the_password);
     RUN_TEST(test_boot_erases_a_password_left_next_to_its_psk);
     RUN_TEST(test_provisioning_after_a_failed_migration_erases_the_old_password);

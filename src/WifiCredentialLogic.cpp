@@ -173,6 +173,10 @@ LoadedCredential load(IWifiCredentialStore& store) {
 
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,
                    const std::string& password, ScanVerdict verdict) {
+    if (verdict == ScanVerdict::SaeOnly && classify(password) == CredentialFormat::RawPsk) {
+        return load(store).credential;
+    }
+
     std::string pskHex;
     if (verdict == ScanVerdict::PskCapable && needsScan(ssid, password)
         && resolvePskHex(password, ssid, pskHex)

@@ -89,6 +89,8 @@ bool resolvePskHex(const std::string& value, const std::string& ssid, std::strin
 // erased. A PSK that does not belong to the stored password is dropped.
 LoadedCredential load(IWifiCredentialStore& store);
 
+bool isRejected(const std::string& password, ScanVerdict verdict);
+
 // Persists a credential according to the scan verdict and returns what to
 // connect with. The password is erased only after the PSK was stored.
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,

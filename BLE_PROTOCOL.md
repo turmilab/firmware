@@ -46,8 +46,8 @@ since SAE requires the plaintext passphrase. The stored credential stays unchang
 device reconnects with it.
 
 Known limitation: a rejected password write (longer than 64 characters, 64 characters
-that are not valid hex, or a raw PSK for an SAE-only network) is not surfaced to the app.
-The app should validate the value's shape itself before writing it.
+that are not valid hex, or a raw PSK for an SAE-only network) is not surfaced to the app
+beyond the serial log. The app should validate the value's shape itself before writing it.
 
 ## GATT service cache invalidation
 

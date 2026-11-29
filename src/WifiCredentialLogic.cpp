@@ -171,9 +171,13 @@ LoadedCredential load(IWifiCredentialStore& store) {
     return {{ssid, password}, !kept && needsScan(ssid, password)};
 }
 
+bool isRejected(const std::string& password, ScanVerdict verdict) {
+    return verdict == ScanVerdict::SaeOnly && classify(password) == CredentialFormat::RawPsk;
+}
+
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,
                    const std::string& password, ScanVerdict verdict) {
-    if (verdict == ScanVerdict::SaeOnly && classify(password) == CredentialFormat::RawPsk) {
+    if (isRejected(password, verdict)) {
         return load(store).credential;
     }
 

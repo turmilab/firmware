@@ -147,6 +147,10 @@ void ConnectivityManager::_finishCredentialScan(int networkCount) {
     }
     WiFi.scanDelete();
 
+    if (WifiCredentialLogic::isRejected(_pending.secret, verdict)) {
+        Serial.println("ConnectivityManager: Rejected raw PSK for a WPA3-only network");
+    }
+
     {
         PreferencesWifiCredentialStore store;
         _credential = _pendingSource == PendingSource::STORED

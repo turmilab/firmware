@@ -32,6 +32,13 @@ advertising restarts immediately with the new name.
 
 Existing characteristic UUIDs and behavior are unchanged.
 
+## WiFi password
+
+The password characteristic (`4fafff03-...`) now also accepts a 64-lowercase-hex-character
+value, treated as a raw WPA2 PSK instead of a plaintext passphrase (stage 1 of the WiFi
+credential security plan). Existing behavior for a plaintext passphrase (8-63 characters)
+is unchanged.
+
 ## GATT service cache invalidation
 
 The ESP32 Arduino framework in this project uses the Bluedroid BLE stack with

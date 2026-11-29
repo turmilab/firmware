@@ -1,11 +1,46 @@
 #include "ConnectivityManager.h"
+#include "WifiCredentialLogic.h"
 #include <WiFi.h>
 #include <Preferences.h>
+
+namespace {
+
+constexpr const char* kCredentialsNamespace = "credentials";
+constexpr const char* kSsidKey = "ssid";
+constexpr const char* kPasswordKey = "password"; // legacy plaintext; migrated away, see WifiCredentialLogic::migrateIfNeeded
+constexpr const char* kPskKey = "psk";
+
+// Adapts Preferences to IWifiCredentialStore so the stage-1 migration
+// decision (WifiCredentialLogic::migrateIfNeeded) runs against real NVS
+// here and against a fake in-memory store in test/test_wifi_credential_logic.
+class PreferencesWifiCredentialStore final : public IWifiCredentialStore {
+public:
+    explicit PreferencesWifiCredentialStore(Preferences& prefs) : _prefs(prefs) {}
+
+    bool hasPassword() const override { return _prefs.isKey(kPasswordKey); }
+    bool hasPsk() const override { return _prefs.isKey(kPskKey); }
+    std::string getSsid() const override { return std::string(_prefs.getString(kSsidKey, "").c_str()); }
+    std::string getPassword() const override { return std::string(_prefs.getString(kPasswordKey, "").c_str()); }
+
+    void putPsk(const std::string& pskHex) override { _prefs.putString(kPskKey, pskHex.c_str()); }
+    void removePassword() override { _prefs.remove(kPasswordKey); }
+    // Preferences::putString()/remove() already call nvs_commit() after
+    // every write (see Arduino-ESP32's Preferences.cpp), so there is
+    // nothing left to flush here; this no-op keeps the migration contract
+    // (derive, store, erase, commit) explicit at the call site.
+    void commit() override {}
+
+private:
+    Preferences& _prefs;
+};
+
+} // namespace
 
 void ConnectivityManager::begin(const char* ntpServer, const char* tzInfo) {
     _ntpServer = ntpServer;
     _tzInfo = tzInfo;
 
+    _migrateCredentialsIfNeeded();
     _loadCredentials();
 
     if (_hasCredentials) {
@@ -47,7 +82,7 @@ bool ConnectivityManager::tick(tm& outTime) {
     case ConnectivityState::DISCONNECTED:
         if (_connectRequested) {
             _connectRequested = false;
-            WiFi.begin(_ssid.c_str(), _password.c_str());
+            WiFi.begin(_ssid.c_str(), _psk.c_str());
             _connectStartMs = millis();
             _state = ConnectivityState::CONNECTING;
         } else if (_hasCredentials && !_scanActive) {
@@ -107,8 +142,20 @@ bool ConnectivityManager::tick(tm& outTime) {
 }
 
 void ConnectivityManager::applyCredentials(const String& ssid, const String& password) {
+    // The value arriving over CONF_PASSWORD_UUID may be a raw 64-hex PSK
+    // (app already derived it) or a plaintext passphrase (pre-stage-1 app),
+    // so it is resolved to a PSK here before anything is persisted or
+    // handed to WiFi.begin() (stage 1 of the WiFi credential security
+    // plan: see AGENTS.md). An unresolvable value leaves prior credentials
+    // untouched rather than overwriting them with something unusable.
+    std::string pskHex;
+    if (!WifiCredentialLogic::resolvePskHex(std::string(password.c_str()), std::string(ssid.c_str()), pskHex)) {
+        Serial.println("ConnectivityManager: Rejected credentials write (invalid password format)");
+        return;
+    }
+
     _ssid = ssid;
-    _password = password;
+    _psk = String(pskHex.c_str());
     _hasCredentials = true;
 
     _persistCredentials();
@@ -179,13 +226,14 @@ bool ConnectivityManager::_checkTimeValid() {
 
 void ConnectivityManager::clearCredentials() {
     _ssid = "";
-    _password = "";
+    _psk = "";
     _hasCredentials = false;
 
     Preferences prefs;
-    prefs.begin("credentials", false);
-    prefs.remove("ssid");
-    prefs.remove("password");
+    prefs.begin(kCredentialsNamespace, false);
+    prefs.remove(kSsidKey);
+    prefs.remove(kPasswordKey);
+    prefs.remove(kPskKey);
     prefs.end();
 
     WiFi.disconnect();
@@ -195,24 +243,34 @@ void ConnectivityManager::clearCredentials() {
     Serial.println("ConnectivityManager: WiFi credentials cleared");
 }
 
+void ConnectivityManager::_migrateCredentialsIfNeeded() {
+    Preferences prefs;
+    prefs.begin(kCredentialsNamespace, false);
+    PreferencesWifiCredentialStore store(prefs);
+    if (!WifiCredentialLogic::migrateIfNeeded(store)) {
+        Serial.println("ConnectivityManager: Could not migrate legacy password to PSK (missing SSID?)");
+    }
+    prefs.end();
+}
+
 void ConnectivityManager::_loadCredentials() {
     Preferences prefs;
-    prefs.begin("credentials", true);  // read-only
+    prefs.begin(kCredentialsNamespace, true);  // read-only
 
-    _ssid = prefs.getString("ssid", "");
-    _password = prefs.getString("password", "");
+    _ssid = prefs.getString(kSsidKey, "");
+    _psk = prefs.getString(kPskKey, "");
 
     prefs.end();
 
-    _hasCredentials = _ssid.length() > 0;
+    _hasCredentials = _ssid.length() > 0 && _psk.length() > 0;
 }
 
 void ConnectivityManager::_persistCredentials() {
     Preferences prefs;
-    prefs.begin("credentials", false);
+    prefs.begin(kCredentialsNamespace, false);
 
-    prefs.putString("ssid", _ssid);
-    prefs.putString("password", _password);
+    prefs.putString(kSsidKey, _ssid);
+    prefs.putString(kPskKey, _psk);
 
     prefs.end();
 }

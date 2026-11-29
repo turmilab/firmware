@@ -42,9 +42,11 @@ private:
     const char* _ntpServer = nullptr;
     const char* _tzInfo = nullptr;
 
-    // Credentials
+    // Credentials. _psk is the 64-hex WPA2 PSK handed to WiFi.begin() and
+    // persisted in NVS (stage 1 of the WiFi credential security plan: see
+    // AGENTS.md); it is never the plaintext passphrase.
     String _ssid;
-    String _password;
+    String _psk;
     bool _hasCredentials = false;
 
     // State machine
@@ -75,6 +77,7 @@ private:
     bool _isWiFiConnected();
     void _configureNtp();
     bool _checkTimeValid();
+    void _migrateCredentialsIfNeeded();
     void _loadCredentials();
     void _persistCredentials();
 };

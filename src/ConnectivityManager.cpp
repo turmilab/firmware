@@ -233,23 +233,19 @@ void ConnectivityManager::_advanceConnection() {
     case ConnectivityState::CONNECTING:
         if (_isWiFiConnected()) {
             {
-                const std::string& connectedSecret = (_usingFallback && !_credential.fallback.empty())
-                    ? _credential.fallback : _credential.secret;
                 wifi_ap_record_t apInfo;
                 const int authMode = esp_wifi_sta_get_ap_info(&apInfo) == ESP_OK
                     ? static_cast<int>(apInfo.authmode) : -1;
                 Serial.printf("WiFi connected via %s, auth=%d, ip=%s\n",
-                              connectMethodLabel(connectedSecret), authMode,
+                              connectMethodLabel(_activeSecret()), authMode,
                               WiFi.localIP().toString().c_str());
             }
             // The password is intentionally kept after every PSK derivation
             // (provisioning or migration) until this success path confirms
             // that the PSK itself connected.
             if (!_credential.fallback.empty()) {
-                const std::string& connectedSecret =
-                    _usingFallback ? _credential.fallback : _credential.secret;
                 PreferencesWifiCredentialStore store;
-                if (WifiCredentialLogic::confirmConnected(store, _credential.ssid, connectedSecret)) {
+                if (WifiCredentialLogic::confirmConnected(store, _credential.ssid, _activeSecret())) {
                     _credential.fallback.clear();
                     _eraseDriverPersistedConfig();
                     Serial.println("ConnectivityManager: PSK connection confirmed, legacy password erased");
@@ -362,10 +358,13 @@ void ConnectivityManager::_disconnect() {
     _connectRequested = false;
 }
 
-void ConnectivityManager::_connect() {
-    const std::string& secret = (_usingFallback && !_credential.fallback.empty())
+const std::string& ConnectivityManager::_activeSecret() const {
+    return (_usingFallback && !_credential.fallback.empty())
         ? _credential.fallback : _credential.secret;
-    WiFi.begin(_credential.ssid.c_str(), secret.c_str());
+}
+
+void ConnectivityManager::_connect() {
+    WiFi.begin(_credential.ssid.c_str(), _activeSecret().c_str());
 }
 
 void ConnectivityManager::_startConnect() {

@@ -89,6 +89,7 @@ private:
     void _finishCredentialScan(int networkCount);
     void _advanceConnection();
     void _disconnect();
+    const std::string& _activeSecret() const;
     void _connect();
     void _startConnect();
     bool _isWiFiConnected();

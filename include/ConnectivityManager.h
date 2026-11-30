@@ -28,7 +28,8 @@ public:
     bool hasValidTime() const;
 
     // WiFi scan support (used by BLEConfigInterface)
-    // Disconnects WiFi if needed, starts async scan. Suppresses reconnection during scan.
+    // Requests an async scan. tick() disconnects WiFi and starts it once the radio is free.
+    // Suppresses reconnection during scan.
     void startAsyncScan();
 
     // Returns network count when scan completes, -1 if still in progress, -2 if no scan active.

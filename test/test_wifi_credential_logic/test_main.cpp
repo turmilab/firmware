@@ -61,8 +61,24 @@ Credential boot(FakeWifiCredentialStore& store, ScanVerdict verdict) {
     return loaded.needsScan ? WifiCredentialLogic::migrate(store, verdict) : loaded.credential;
 }
 
+// Confirmed state: the PSK connected at least once, so the legacy password
+// is gone (see confirmConnected()).
 void assertOnlyPskStored(const FakeWifiCredentialStore& store, const std::string& ssid, const std::string& psk) {
     TEST_ASSERT_FALSE(store.has(CredentialKey::Password));
+    TEST_ASSERT_EQUAL_STRING(psk.c_str(), store.get(CredentialKey::Psk).c_str());
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::PskSsid).c_str());
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::Ssid).c_str());
+}
+
+// Pending state: a PSK was derived and stored, but a connection with it has
+// not been confirmed yet, so the legacy password is deliberately still kept
+// as the fallback (see WifiCredentialLogic.h / confirmConnected()).
+void assertPendingPsk(const FakeWifiCredentialStore& store, const Credential& credential,
+                      const std::string& ssid, const std::string& psk, const std::string& password) {
+    TEST_ASSERT_EQUAL_STRING(ssid.c_str(), credential.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING(psk.c_str(), credential.secret.c_str());
+    TEST_ASSERT_EQUAL_STRING(password.c_str(), credential.fallback.c_str());
+    TEST_ASSERT_EQUAL_STRING(password.c_str(), store.get(CredentialKey::Password).c_str());
     TEST_ASSERT_EQUAL_STRING(psk.c_str(), store.get(CredentialKey::Psk).c_str());
     TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::PskSsid).c_str());
     TEST_ASSERT_EQUAL_STRING(ssid.c_str(), store.get(CredentialKey::Ssid).c_str());
@@ -183,22 +199,25 @@ void test_boot_without_credentials_writes_nothing(void) {
     TEST_ASSERT_EQUAL_INT(0, store.writes);
 }
 
-void test_migration_replaces_a_passphrase_with_the_psk(void) {
+void test_migration_derives_a_psk_but_keeps_the_password_until_confirmed(void) {
     FakeWifiCredentialStore store;
     store.putLegacy("IEEE", "password");
 
-    assertConnectsWith(boot(store, ScanVerdict::PskCapable), "IEEE", kIeeePsk);
+    const Credential migrated = boot(store, ScanVerdict::PskCapable);
+    assertPendingPsk(store, migrated, "IEEE", kIeeePsk, "password");
+
+    TEST_ASSERT_TRUE(WifiCredentialLogic::confirmConnected(store, "IEEE", kIeeePsk));
     assertOnlyPskStored(store, "IEEE", kIeeePsk);
     assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", kIeeePsk);
 }
 
-void test_migration_stores_a_legacy_raw_psk_of_either_case(void) {
+void test_migration_stores_a_legacy_raw_psk_of_either_case_pending_confirmation(void) {
     for (const char c : {'c', 'C'}) {
         FakeWifiCredentialStore store;
         store.putLegacy("home", std::string(64, c));
 
-        assertConnectsWith(boot(store, ScanVerdict::PskCapable), "home", std::string(64, 'c'));
-        assertOnlyPskStored(store, "home", std::string(64, 'c'));
+        const Credential migrated = boot(store, ScanVerdict::PskCapable);
+        assertPendingPsk(store, migrated, "home", std::string(64, 'c'), std::string(64, c));
     }
 }
 
@@ -210,8 +229,8 @@ void test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found(voi
     TEST_ASSERT_EQUAL_INT(0, store.writes);
     TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).needsScan);
 
-    boot(store, ScanVerdict::PskCapable);
-    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+    const Credential migrated = boot(store, ScanVerdict::PskCapable);
+    assertPendingPsk(store, migrated, "IEEE", kIeeePsk, "password");
 }
 
 void test_wpa3_only_network_keeps_the_passphrase_without_rescanning(void) {
@@ -264,8 +283,8 @@ void test_provisioning_an_unseen_network_is_migrated_on_a_later_boot(void) {
     assertConnectsWith(
         WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::NotFound), "IEEE", "password");
 
-    boot(store, ScanVerdict::PskCapable);
-    assertOnlyPskStored(store, "IEEE", kIeeePsk);
+    const Credential migrated = boot(store, ScanVerdict::PskCapable);
+    assertPendingPsk(store, migrated, "IEEE", kIeeePsk, "password");
 }
 
 void test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphrase(void) {
@@ -325,8 +344,11 @@ void test_failed_psk_write_never_erases_the_password(void) {
     }
 }
 
-// (a) power lost between storing the PSK and erasing the password
-void test_boot_erases_a_password_left_next_to_its_psk(void) {
+// (a) a PSK was derived and stored, matching the still-present password, but
+// no connection with it has been confirmed yet (e.g. power lost right after
+// storing it) - this must survive a reboot as the pending state, not be
+// treated as a leftover to clean up immediately.
+void test_boot_with_a_matching_password_and_psk_stays_pending_until_confirmed(void) {
     FakeWifiCredentialStore store;
     store.putLegacy("IEEE", "password");
     store.values[CredentialKey::Psk] = kIeeePsk;
@@ -335,18 +357,54 @@ void test_boot_erases_a_password_left_next_to_its_psk(void) {
     const LoadedCredential loaded = WifiCredentialLogic::load(store);
 
     TEST_ASSERT_FALSE(loaded.needsScan);
-    assertConnectsWith(loaded.credential, "IEEE", kIeeePsk);
+    assertPendingPsk(store, loaded.credential, "IEEE", kIeeePsk, "password");
+
+    TEST_ASSERT_TRUE(WifiCredentialLogic::confirmConnected(store, "IEEE", kIeeePsk));
     assertOnlyPskStored(store, "IEEE", kIeeePsk);
 }
 
+void test_confirm_connected_keeps_the_password_when_the_fallback_connected_instead(void) {
+    FakeWifiCredentialStore store;
+    store.putLegacy("IEEE", "password");
+    store.values[CredentialKey::Psk] = kIeeePsk;
+    store.values[CredentialKey::PskSsid] = "IEEE";
+
+    // The PSK kept failing, so the fallback (the legacy password itself)
+    // connected instead - migration is not confirmed, retry later.
+    TEST_ASSERT_FALSE(WifiCredentialLogic::confirmConnected(store, "IEEE", "password"));
+    TEST_ASSERT_EQUAL_STRING("password", store.get(CredentialKey::Password).c_str());
+    TEST_ASSERT_EQUAL_STRING(kIeeePsk, store.get(CredentialKey::Psk).c_str());
+}
+
+void test_confirm_connected_is_a_no_op_without_a_pending_psk(void) {
+    FakeWifiCredentialStore store;
+    TEST_ASSERT_FALSE(WifiCredentialLogic::confirmConnected(store, "IEEE", "password"));
+
+    store.putLegacy("IEEE", "password");
+    TEST_ASSERT_FALSE(WifiCredentialLogic::confirmConnected(store, "IEEE", "password"));
+
+    // A PSK for a different SSID must not confirm this one.
+    store.values[CredentialKey::Psk] = kIeeePsk;
+    store.values[CredentialKey::PskSsid] = "other-ssid";
+    TEST_ASSERT_FALSE(WifiCredentialLogic::confirmConnected(store, "IEEE", kIeeePsk));
+    TEST_ASSERT_TRUE(store.has(CredentialKey::Password));
+}
+
 // (b) migration fails, then the user provisions new credentials
-void test_provisioning_after_a_failed_migration_erases_the_old_password(void) {
+void test_provisioning_after_a_failed_migration_keeps_the_new_password_pending(void) {
     FakeWifiCredentialStore store;
     store.putLegacy("old-home", "old-passphrase");
     boot(store, ScanVerdict::NotFound);
 
-    WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
+    const Credential provisioned =
+        WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::PskCapable);
 
+    // The new provisioning's own password is pending confirmation, same as
+    // any fresh PSK derivation - nothing about the old, unrelated "old-home"
+    // credential lingers under these single-slot keys.
+    assertPendingPsk(store, provisioned, "IEEE", kIeeePsk, "password");
+
+    TEST_ASSERT_TRUE(WifiCredentialLogic::confirmConnected(store, "IEEE", kIeeePsk));
     assertOnlyPskStored(store, "IEEE", kIeeePsk);
 }
 
@@ -365,7 +423,9 @@ void test_reupgrade_prefers_downgrade_credentials_over_a_stale_psk(void) {
         const Credential migrated = WifiCredentialLogic::migrate(store, ScanVerdict::PskCapable);
         std::string expected;
         TEST_ASSERT_TRUE(WifiCredentialLogic::derivePskHex("password", ssid, expected));
-        assertConnectsWith(migrated, ssid, expected);
+        assertPendingPsk(store, migrated, ssid, expected, "password");
+
+        TEST_ASSERT_TRUE(WifiCredentialLogic::confirmConnected(store, ssid, expected));
         assertOnlyPskStored(store, ssid, expected);
     }
 }
@@ -397,8 +457,8 @@ int main() {
     RUN_TEST(test_a_wpa3_only_access_point_wins_over_others_with_the_same_ssid);
     RUN_TEST(test_only_a_raw_psk_in_the_sta_password_field_requires_pmf_disabled);
     RUN_TEST(test_boot_without_credentials_writes_nothing);
-    RUN_TEST(test_migration_replaces_a_passphrase_with_the_psk);
-    RUN_TEST(test_migration_stores_a_legacy_raw_psk_of_either_case);
+    RUN_TEST(test_migration_derives_a_psk_but_keeps_the_password_until_confirmed);
+    RUN_TEST(test_migration_stores_a_legacy_raw_psk_of_either_case_pending_confirmation);
     RUN_TEST(test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found);
     RUN_TEST(test_wpa3_only_network_keeps_the_passphrase_without_rescanning);
     RUN_TEST(test_open_and_short_wep_credentials_are_used_as_stored_without_scanning);
@@ -410,8 +470,10 @@ int main() {
     RUN_TEST(test_rejected_raw_psk_leaves_an_unprovisioned_device_unprovisioned);
     RUN_TEST(test_migration_leaves_a_raw_psk_untouched_on_a_wpa3_only_network);
     RUN_TEST(test_failed_psk_write_never_erases_the_password);
-    RUN_TEST(test_boot_erases_a_password_left_next_to_its_psk);
-    RUN_TEST(test_provisioning_after_a_failed_migration_erases_the_old_password);
+    RUN_TEST(test_boot_with_a_matching_password_and_psk_stays_pending_until_confirmed);
+    RUN_TEST(test_confirm_connected_keeps_the_password_when_the_fallback_connected_instead);
+    RUN_TEST(test_confirm_connected_is_a_no_op_without_a_pending_psk);
+    RUN_TEST(test_provisioning_after_a_failed_migration_keeps_the_new_password_pending);
     RUN_TEST(test_reupgrade_prefers_downgrade_credentials_over_a_stale_psk);
     RUN_TEST(test_wifi_reset_by_downgraded_firmware_drops_the_psk);
     return UNITY_END();

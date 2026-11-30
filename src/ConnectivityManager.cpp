@@ -78,6 +78,14 @@ private:
 } // namespace
 
 void ConnectivityManager::begin(const char* ntpServer, const char* tzInfo) {
+    // Stop the ESP-IDF WiFi driver from keeping its own flash copy of the STA
+    // config - including the secret passed to WiFi.begin() - in NVS namespace
+    // "nvs.net80211" (confirmed against the installed arduino-esp32 2.0.17
+    // libnet80211.a: keys sta.ssid, sta.pswd, sta.pmk, etc.). Must be set
+    // before the first WiFi call of this boot: WiFiGenericClass::_persistent
+    // only takes effect in wifiLowLevelInit(), which runs once per boot.
+    WiFi.persistent(false);
+
     _ntpServer = ntpServer;
     _tzInfo = tzInfo;
 
@@ -183,6 +191,7 @@ void ConnectivityManager::_advanceConnection() {
     case ConnectivityState::DISCONNECTED:
         if (_connectRequested) {
             _connectRequested = false;
+            _usingFallback = false; // prefer an unconfirmed PSK again on every fresh attempt
             _connect();
             _connectStartMs = millis();
             _state = ConnectivityState::CONNECTING;
@@ -197,12 +206,33 @@ void ConnectivityManager::_advanceConnection() {
 
     case ConnectivityState::CONNECTING:
         if (_isWiFiConnected()) {
+            if (!_credential.fallback.empty()) {
+                const std::string& connectedSecret =
+                    _usingFallback ? _credential.fallback : _credential.secret;
+                PreferencesWifiCredentialStore store;
+                if (WifiCredentialLogic::confirmConnected(store, _credential.ssid, connectedSecret)) {
+                    _credential.fallback.clear();
+                    _eraseDriverPersistedConfig();
+                    Serial.println("ConnectivityManager: PSK connection confirmed, legacy password erased");
+                }
+                // else: connected with the kept fallback password instead;
+                // leave both stored and retry the PSK on the next attempt.
+            }
             _configureNtp();
             _state = ConnectivityState::CONNECTED_NO_TIME;
         } else if (millis() - _connectStartMs >= CONNECT_TIMEOUT_MS) {
             WiFi.disconnect();
-            _state = ConnectivityState::DISCONNECTED;
-            _lastConnectAttemptMs = millis();
+            if (!_usingFallback && !_credential.fallback.empty()) {
+                // Retry immediately with the other stored secret, within
+                // this same attempt, instead of waiting out another cooldown.
+                _usingFallback = true;
+                delay(100);  // Brief settle time for WiFi state, as elsewhere in this file
+                _connect();
+                _connectStartMs = millis();
+            } else {
+                _state = ConnectivityState::DISCONNECTED;
+                _lastConnectAttemptMs = millis();
+            }
         }
         break;
 
@@ -293,9 +323,9 @@ void ConnectivityManager::_disconnect() {
 }
 
 void ConnectivityManager::_connect() {
-    const char* ssid = _credential.ssid.c_str();
-    const char* secret = _credential.secret.c_str();
-    WiFi.begin(ssid, secret);
+    const std::string& secret = (_usingFallback && !_credential.fallback.empty())
+        ? _credential.fallback : _credential.secret;
+    WiFi.begin(_credential.ssid.c_str(), secret.c_str());
 }
 
 void ConnectivityManager::_startConnect() {
@@ -332,10 +362,26 @@ void ConnectivityManager::clearCredentials() {
     prefs.begin(kCredentialsNamespace, false);
     prefs.clear();
     prefs.end();
+    _eraseDriverPersistedConfig();
 
     _disconnect();
     _hasValidTime = false;
     Serial.println("ConnectivityManager: WiFi credentials cleared");
+}
+
+void ConnectivityManager::_eraseDriverPersistedConfig() {
+    // Clears whatever the ESP-IDF WiFi driver already wrote to its own
+    // "nvs.net80211" NVS namespace on an earlier, pre-stage-1 boot (see the
+    // comment in begin()), without touching this project's "credentials" or
+    // any other namespace. WiFi.persistent(false) stops further writes
+    // there; nvs_erase_all on an already-empty namespace is a harmless no-op,
+    // so this can be called unconditionally whenever a migration or reset
+    // might have just made it stale.
+    Preferences driverPrefs;
+    if (driverPrefs.begin("nvs.net80211", false)) {
+        driverPrefs.clear();
+        driverPrefs.end();
+    }
 }
 
 void ConnectivityManager::_loadCredentials() {

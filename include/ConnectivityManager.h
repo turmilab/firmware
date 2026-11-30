@@ -62,6 +62,13 @@ private:
     static constexpr uint32_t CONNECT_TIMEOUT_MS = 30000;
     static constexpr uint32_t RECONNECT_COOLDOWN_MS = 30000;
     bool _connectRequested = false;
+    // True while the current connect attempt is using _credential.fallback
+    // instead of _credential.secret. Reset to false at the start of every
+    // fresh attempt, so an unconfirmed PSK (see WifiCredentialLogic) is
+    // retried first on every cycle; set only after that attempt times out,
+    // so this one cycle falls back to the kept legacy password instead of
+    // waiting out another cooldown.
+    bool _usingFallback = false;
 
     // NTP
     bool _ntpConfigured = false;
@@ -88,4 +95,5 @@ private:
     void _configureNtp();
     bool _checkTimeValid();
     void _loadCredentials();
+    void _eraseDriverPersistedConfig();
 };

@@ -57,7 +57,8 @@ enum class ScanVerdict : uint8_t {
 
 struct Credential {
     std::string ssid;
-    std::string secret; // handed to WiFi.begin(): a PSK or the kept password
+    std::string secret;   // handed to WiFi.begin() first: a PSK or the kept password
+    std::string fallback; // empty once confirmed; the other secret to retry if secret fails
 };
 
 struct LoadedCredential {
@@ -84,9 +85,11 @@ bool derivePskHex(const std::string& passphrase, const std::string& ssid, std::s
 bool resolvePskHex(const std::string& value, const std::string& ssid, std::string& pskHex);
 
 // Reads the stored credential, run on every boot. A stored password is
-// authoritative (it is newer than, or not yet replaced by, any PSK) unless the
-// stored PSK was derived from it, in which case the leftover password is
-// erased. A PSK that does not belong to the stored password is dropped.
+// authoritative (it is newer than, or not yet replaced by, any PSK) unless a
+// PSK derived from it is also stored, in which case the password is kept as
+// Credential::fallback (not erased - see confirmConnected()) and the PSK is
+// Credential::secret. A PSK that does not belong to the stored password is
+// dropped.
 LoadedCredential load(IWifiCredentialStore& store);
 
 bool isRejected(const std::string& password, ScanVerdict verdict);
@@ -96,12 +99,24 @@ bool isRejected(const std::string& password, ScanVerdict verdict);
 bool requiresPmfDisabled(const uint8_t* staPassword, size_t fieldSize);
 
 // Persists a credential according to the scan verdict and returns what to
-// connect with. The password is erased only after the PSK was stored.
+// connect with. When a PSK is derived, the legacy password is kept as
+// Credential::fallback, not erased - only confirmConnected() (after an actual
+// successful PSK connection) erases it, so a PSK that turns out unusable never
+// strands the device offline.
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,
                    const std::string& password, ScanVerdict verdict);
 
 // Boot-time migration of a stored password once its scan has finished. If the
 // SSID was not found the store is left untouched, to retry on a later boot.
 Credential migrate(IWifiCredentialStore& store, ScanVerdict verdict);
+
+// Call once a connection attempt with `connectedSecret` actually succeeds.
+// Erases the legacy password - confirming the migration - only if
+// `connectedSecret` is the PSK stored for `ssid` and that legacy password is
+// still present. Returns true if it erased the password. Connecting instead
+// with the kept fallback password (connectedSecret != the stored PSK) leaves
+// the password in place and returns false, so migration is retried later.
+bool confirmConnected(IWifiCredentialStore& store, const std::string& ssid,
+                      const std::string& connectedSecret);
 
 } // namespace WifiCredentialLogic

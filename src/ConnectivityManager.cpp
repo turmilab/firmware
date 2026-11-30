@@ -38,6 +38,24 @@ static_assert(mirrors(ApAuthMode::Open, WIFI_AUTH_OPEN) && mirrors(ApAuthMode::W
     && mirrors(ApAuthMode::Wpa3Psk, WIFI_AUTH_WPA3_PSK)
     && mirrors(ApAuthMode::Wpa2Wpa3Psk, WIFI_AUTH_WPA2_WPA3_PSK), "ApAuthMode out of sync");
 
+// Secret-free: used only to label which secret a connection succeeded with.
+const char* connectMethodLabel(const std::string& secret) {
+    switch (WifiCredentialLogic::classify(secret)) {
+    case WifiCredentialLogic::CredentialFormat::RawPsk:     return "psk";
+    case WifiCredentialLogic::CredentialFormat::Passphrase: return "password";
+    default:                                                return "open";
+    }
+}
+
+// Logs every disconnect's reason code so the outcome of a connect attempt is
+// always observable on serial, even with no app or debugger attached.
+void logWiFiDisconnect(WiFiEvent_t event, WiFiEventInfo_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+        Serial.print("WiFi disconnected reason=");
+        Serial.println(info.wifi_sta_disconnected.reason);
+    }
+}
+
 const char* nvsKey(CredentialKey key) {
     switch (key) {
     case CredentialKey::Ssid:     return "ssid";
@@ -87,6 +105,7 @@ void ConnectivityManager::begin(const char* ntpServer, const char* tzInfo) {
     // before the first WiFi call of this boot: WiFiGenericClass::_persistent
     // only takes effect in wifiLowLevelInit(), which runs once per boot.
     WiFi.persistent(false);
+    WiFi.onEvent(logWiFiDisconnect);
 
     _ntpServer = ntpServer;
     _tzInfo = tzInfo;
@@ -179,9 +198,14 @@ void ConnectivityManager::_finishCredentialScan(int networkCount) {
 
     {
         PreferencesWifiCredentialStore store;
-        _credential = _pendingSource == PendingSource::STORED
-            ? WifiCredentialLogic::migrate(store, verdict)
-            : WifiCredentialLogic::persist(store, _pending.ssid, _pending.secret, verdict);
+        if (_pendingSource == PendingSource::STORED) {
+            _credential = WifiCredentialLogic::migrate(store, verdict);
+            if (!_credential.fallback.empty()) {
+                Serial.println("ConnectivityManager: Migrated stored password to PSK");
+            }
+        } else {
+            _credential = WifiCredentialLogic::persist(store, _pending.ssid, _pending.secret, verdict);
+        }
     }
     _pendingSource = PendingSource::NONE;
     _pending = {};
@@ -208,6 +232,16 @@ void ConnectivityManager::_advanceConnection() {
 
     case ConnectivityState::CONNECTING:
         if (_isWiFiConnected()) {
+            {
+                const std::string& connectedSecret = (_usingFallback && !_credential.fallback.empty())
+                    ? _credential.fallback : _credential.secret;
+                wifi_ap_record_t apInfo;
+                const int authMode = esp_wifi_sta_get_ap_info(&apInfo) == ESP_OK
+                    ? static_cast<int>(apInfo.authmode) : -1;
+                Serial.printf("WiFi connected via %s, auth=%d, ip=%s\n",
+                              connectMethodLabel(connectedSecret), authMode,
+                              WiFi.localIP().toString().c_str());
+            }
             // The password is intentionally kept after every PSK derivation
             // (provisioning or migration) until this success path confirms
             // that the PSK itself connected.

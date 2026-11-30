@@ -5,10 +5,9 @@
 
 enum class CredentialKey : uint8_t {
     Ssid,
-    Password, // plaintext value as received, kept only when it cannot or must not become a PSK
+    Password, // plaintext value as received, kept until a PSK derived from it has connected
     Psk,
     PskSsid,  // SSID the stored PSK was derived for
-    KeepSsid, // SSID whose password is deliberately kept as-is (SAE-only or non-PSK network)
 };
 
 // Minimal seam over the "credentials" NVS namespace so the PSK storage

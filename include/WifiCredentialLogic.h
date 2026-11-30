@@ -7,9 +7,12 @@
 #include <string>
 
 // WiFi credential handling for stage 1 of the WiFi credential security plan:
-// for networks that can authenticate with it, the firmware persists only the
-// derived WPA2 PSK, never the plaintext passphrase. The passphrase-to-PSK
-// derivation happens in the app (turmilab/app); this module also derives it on
+// for networks that can authenticate with it, the firmware ends up persisting
+// only the derived WPA2 PSK, not the plaintext passphrase. As an intended
+// trade-off, every PSK derivation (fresh provisioning as well as migration)
+// keeps the passphrase on flash until a connection with that PSK actually
+// succeeds, so the only working secret is never erased early. The
+// passphrase-to-PSK derivation happens in the app (turmilab/app); this module also derives it on
 // the device so that already provisioned devices migrate and pre-stage-1 app
 // versions keep working. See AGENTS.md and BLE_PROTOCOL.md for the
 // storage/wire contract.
@@ -84,7 +87,9 @@ bool derivePskHex(const std::string& passphrase, const std::string& ssid, std::s
 // anything else.
 bool resolvePskHex(const std::string& value, const std::string& ssid, std::string& pskHex);
 
-// Reads the stored credential, run on every boot. A stored password is
+// Reads the stored credential, run on every boot. A stored password that could
+// become a PSK but has none yet gets its network scanned again, so a router
+// later reconfigured to a PSK-capable mode is picked up. A stored password is
 // authoritative (it is newer than, or not yet replaced by, any PSK) unless a
 // PSK derived from it is also stored, in which case the password is kept as
 // Credential::fallback (not erased - see confirmConnected()) and the PSK is
@@ -99,10 +104,11 @@ bool isRejected(const std::string& password, ScanVerdict verdict);
 bool requiresPmfDisabled(const uint8_t* staPassword, size_t fieldSize);
 
 // Persists a credential according to the scan verdict and returns what to
-// connect with. When a PSK is derived, the legacy password is kept as
-// Credential::fallback, not erased - only confirmConnected() (after an actual
-// successful PSK connection) erases it, so a PSK that turns out unusable never
-// strands the device offline.
+// connect with. Whenever a PSK is derived, on fresh provisioning as well as on
+// migration, the password is intentionally kept as Credential::fallback, not
+// erased - only confirmConnected() (after an actual successful PSK connection)
+// erases it. This accepts plaintext on flash until then so that a PSK that
+// turns out unusable never strands the device offline.
 Credential persist(IWifiCredentialStore& store, const std::string& ssid,
                    const std::string& password, ScanVerdict verdict);
 
@@ -111,7 +117,7 @@ Credential persist(IWifiCredentialStore& store, const std::string& ssid,
 Credential migrate(IWifiCredentialStore& store, ScanVerdict verdict);
 
 // Call once a connection attempt with `connectedSecret` actually succeeds.
-// Erases the legacy password - confirming the migration - only if
+// Ends the intended plaintext window: erases the password only if
 // `connectedSecret` is the PSK stored for `ssid` and that legacy password is
 // still present. Returns true if it erased the password. Connecting instead
 // with the kept fallback password (connectedSecret != the stored PSK) leaves

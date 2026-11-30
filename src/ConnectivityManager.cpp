@@ -41,7 +41,6 @@ const char* nvsKey(CredentialKey key) {
     case CredentialKey::Password: return "password";
     case CredentialKey::Psk:      return "psk";
     case CredentialKey::PskSsid:  return "psk_ssid";
-    case CredentialKey::KeepSsid: return "keep_ssid";
     }
     return "";
 }
@@ -206,6 +205,9 @@ void ConnectivityManager::_advanceConnection() {
 
     case ConnectivityState::CONNECTING:
         if (_isWiFiConnected()) {
+            // The password is intentionally kept after every PSK derivation
+            // (provisioning or migration) until this success path confirms
+            // that the PSK itself connected.
             if (!_credential.fallback.empty()) {
                 const std::string& connectedSecret =
                     _usingFallback ? _credential.fallback : _credential.secret;
@@ -273,6 +275,7 @@ void ConnectivityManager::applyCredentials(const String& ssid, const String& pas
         return;
     }
 
+    _eraseDriverPersistedConfig();
     _disconnect();
     _hasValidTime = false;
 
@@ -375,8 +378,8 @@ void ConnectivityManager::_eraseDriverPersistedConfig() {
     // comment in begin()), without touching this project's "credentials" or
     // any other namespace. WiFi.persistent(false) stops further writes
     // there; nvs_erase_all on an already-empty namespace is a harmless no-op,
-    // so this can be called unconditionally whenever a migration or reset
-    // might have just made it stale.
+    // so this can be called unconditionally whenever a credentials write,
+    // migration or reset might have just made it stale.
     Preferences driverPrefs;
     if (driverPrefs.begin("nvs.net80211", false)) {
         driverPrefs.clear();

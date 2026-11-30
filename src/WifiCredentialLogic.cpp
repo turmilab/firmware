@@ -160,9 +160,8 @@ LoadedCredential load(IWifiCredentialStore& store) {
     }
 
     const std::string password = store.get(CredentialKey::Password);
-    const bool kept = store.get(CredentialKey::KeepSsid) == ssid;
     std::string derived;
-    if (!kept && store.get(CredentialKey::PskSsid) == ssid
+    if (store.get(CredentialKey::PskSsid) == ssid
         && resolvePskHex(password, ssid, derived) && derived == store.get(CredentialKey::Psk)) {
         // Both the legacy password and the PSK derived from it are stored:
         // the PSK has not yet been confirmed to actually connect (see
@@ -172,7 +171,7 @@ LoadedCredential load(IWifiCredentialStore& store) {
 
     store.remove(CredentialKey::Psk);
     store.remove(CredentialKey::PskSsid);
-    return {{ssid, password, ""}, !kept && needsScan(ssid, password)};
+    return {{ssid, password, ""}, needsScan(ssid, password)};
 }
 
 bool isRejected(const std::string& password, ScanVerdict verdict) {
@@ -195,11 +194,12 @@ Credential persist(IWifiCredentialStore& store, const std::string& ssid,
         && resolvePskHex(password, ssid, pskHex)) {
         if (store.put(CredentialKey::Ssid, ssid) && store.put(CredentialKey::Password, password)
             && store.put(CredentialKey::Psk, pskHex) && store.put(CredentialKey::PskSsid, ssid)) {
-            store.remove(CredentialKey::KeepSsid);
-            // Keep the legacy password until a connection with this PSK is
-            // confirmed (confirmConnected()) - an unusable PSK must not
-            // strand the device offline with its only working credential
-            // erased.
+            // The password is intentionally kept on every PSK derivation
+            // (fresh provisioning as well as migration) until a connection
+            // with this PSK actually succeeds (confirmConnected()). The
+            // accepted trade-off is plaintext on flash until then: an
+            // unusable PSK must not strand the device offline with its only
+            // working credential erased.
             return {ssid, pskHex, password};
         }
         store.remove(CredentialKey::Psk);
@@ -209,11 +209,6 @@ Credential persist(IWifiCredentialStore& store, const std::string& ssid,
     if (store.put(CredentialKey::Ssid, ssid) && store.put(CredentialKey::Password, password)) {
         store.remove(CredentialKey::Psk);
         store.remove(CredentialKey::PskSsid);
-        if (verdict == ScanVerdict::SaeOnly || verdict == ScanVerdict::Unsupported) {
-            store.put(CredentialKey::KeepSsid, ssid);
-        } else {
-            store.remove(CredentialKey::KeepSsid);
-        }
     }
     return {ssid, password, ""};
 }
@@ -231,6 +226,8 @@ bool confirmConnected(IWifiCredentialStore& store, const std::string& ssid,
     if (!store.has(CredentialKey::Password)) return false;
     if (store.get(CredentialKey::PskSsid) != ssid) return false;
     if (store.get(CredentialKey::Psk) != connectedSecret) return false;
+    // The only point that erases a password whose PSK was derived: the PSK has
+    // now proven that it connects.
     store.remove(CredentialKey::Password);
     return true;
 }

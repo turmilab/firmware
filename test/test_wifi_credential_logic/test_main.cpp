@@ -233,15 +233,32 @@ void test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found(voi
     assertPendingPsk(store, migrated, "IEEE", kIeeePsk, "password");
 }
 
-void test_wpa3_only_network_keeps_the_passphrase_without_rescanning(void) {
+void test_wpa3_only_network_keeps_the_passphrase_and_is_rescanned_each_boot(void) {
     FakeWifiCredentialStore store;
     store.putLegacy("IEEE", "password");
 
-    assertConnectsWith(boot(store, ScanVerdict::SaeOnly), "IEEE", "password");
-    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
-    const LoadedCredential next = WifiCredentialLogic::load(store);
-    TEST_ASSERT_FALSE(next.needsScan);
-    assertConnectsWith(next.credential, "IEEE", "password");
+    for (int i = 0; i < 2; ++i) {
+        TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).needsScan);
+        assertConnectsWith(boot(store, ScanVerdict::SaeOnly), "IEEE", "password");
+        TEST_ASSERT_EQUAL_STRING("password", store.get(CredentialKey::Password).c_str());
+        TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
+    }
+}
+
+void test_a_network_that_becomes_psk_capable_is_migrated_on_a_later_boot(void) {
+    for (const ScanVerdict earlier : {ScanVerdict::SaeOnly, ScanVerdict::Unsupported}) {
+        FakeWifiCredentialStore migratedStore;
+        migratedStore.putLegacy("IEEE", "password");
+        boot(migratedStore, earlier);
+
+        FakeWifiCredentialStore provisionedStore;
+        WifiCredentialLogic::persist(provisionedStore, "IEEE", "password", earlier);
+
+        for (FakeWifiCredentialStore* store : {&migratedStore, &provisionedStore}) {
+            const Credential migrated = boot(*store, ScanVerdict::PskCapable);
+            assertPendingPsk(*store, migrated, "IEEE", kIeeePsk, "password");
+        }
+    }
 }
 
 void test_open_and_short_wep_credentials_are_used_as_stored_without_scanning(void) {
@@ -264,7 +281,7 @@ void test_passphrase_shaped_wep_keys_are_kept_as_stored(void) {
         assertConnectsWith(boot(store, ScanVerdict::Unsupported), "old-router", password);
         TEST_ASSERT_EQUAL_STRING(password, store.get(CredentialKey::Password).c_str());
         TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
-        TEST_ASSERT_FALSE(WifiCredentialLogic::load(store).needsScan);
+        TEST_ASSERT_TRUE(WifiCredentialLogic::load(store).needsScan);
     }
 }
 
@@ -294,7 +311,8 @@ void test_switching_from_a_stored_psk_to_a_wpa3_network_keeps_only_the_passphras
     WifiCredentialLogic::persist(store, "IEEE", "password", ScanVerdict::SaeOnly);
 
     TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
-    assertConnectsWith(boot(store, ScanVerdict::NotFound), "IEEE", "password");
+    assertConnectsWith(boot(store, ScanVerdict::SaeOnly), "IEEE", "password");
+    TEST_ASSERT_FALSE(store.has(CredentialKey::Psk));
 }
 
 void test_provisioning_a_raw_psk_for_a_wpa3_only_network_is_rejected(void) {
@@ -460,7 +478,8 @@ int main() {
     RUN_TEST(test_migration_derives_a_psk_but_keeps_the_password_until_confirmed);
     RUN_TEST(test_migration_stores_a_legacy_raw_psk_of_either_case_pending_confirmation);
     RUN_TEST(test_migration_leaves_storage_untouched_and_retries_when_ssid_not_found);
-    RUN_TEST(test_wpa3_only_network_keeps_the_passphrase_without_rescanning);
+    RUN_TEST(test_wpa3_only_network_keeps_the_passphrase_and_is_rescanned_each_boot);
+    RUN_TEST(test_a_network_that_becomes_psk_capable_is_migrated_on_a_later_boot);
     RUN_TEST(test_open_and_short_wep_credentials_are_used_as_stored_without_scanning);
     RUN_TEST(test_passphrase_shaped_wep_keys_are_kept_as_stored);
     RUN_TEST(test_provisioning_an_open_network_replaces_a_stored_psk);

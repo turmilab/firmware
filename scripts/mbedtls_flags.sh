@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Locates a host-installed mbedtls for the PlatformIO `native` test environment
-# (test/test_ota_image_verifier) and prints the compiler flags for it.
+# (test/test_ota_image_verifier, test/test_wifi_credential_logic) and prints
+# the compiler flags for it.
 #
 # macOS: brew install mbedtls
 # Debian/Ubuntu: apt install libmbedtls-dev

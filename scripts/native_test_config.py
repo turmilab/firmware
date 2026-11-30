@@ -13,6 +13,7 @@ TEST_SOURCES = {
     "test_ota_updater": ["OtaUpdater.cpp"],
     "test_service_change_logic": ["ServiceChangeLogic.cpp"],
     "test_time_display": ["TimeDisplay.cpp", "TimeDisplayLogic.cpp"],
+    "test_wifi_credential_logic": ["WifiCredentialLogic.cpp"],
 }
 
 test_name = env.get("PIOTEST_RUNNING_NAME")
@@ -24,7 +25,7 @@ if sources is None:
 
 env.Replace(SRC_FILTER=["-<*>", *[f"+<{source}>" for source in sources]])
 
-if test_name == "test_ota_image_verifier":
+if test_name in ("test_ota_image_verifier", "test_wifi_credential_logic"):
     project_dir = Path(env.subst("$PROJECT_DIR"))
     flags_script = project_dir / "scripts" / "mbedtls_flags.sh"
     result = subprocess.run(

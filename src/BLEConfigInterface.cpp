@@ -1041,21 +1041,15 @@ void BLEConfigInterface::_advanceScanStateMachine() {
     case ScanPhase::SCANNING: {
         int result = _connectivity.checkScanResults();
         if (result >= 0) {
-            _scanNetworkCount = result;
-            _scanPhase = ScanPhase::ENCODING;
-            Serial.println("BLE Scan: SCANNING -> ENCODING (" + String(result) + " networks)");
+            _encodeScanResults(result);
+            _scanDeliveryOffset = 0;
+            _lastChunkMs = 0;
+            _scanPhase = ScanPhase::DELIVERING;
+            Serial.println("BLE Scan: SCANNING -> DELIVERING (" + String(_scanBufferLen) + " bytes)");
         }
         // -1 = still in progress, -2 = no scan (shouldn't happen here)
         break;
     }
-
-    case ScanPhase::ENCODING:
-        _encodeScanResults(_scanNetworkCount);
-        _scanDeliveryOffset = 0;
-        _lastChunkMs = 0;
-        _scanPhase = ScanPhase::DELIVERING;
-        Serial.println("BLE Scan: ENCODING -> DELIVERING (" + String(_scanBufferLen) + " bytes)");
-        break;
 
     case ScanPhase::DELIVERING:
         if (_scanBufferLen == 0 || _scanDeliveryOffset >= _scanBufferLen) {

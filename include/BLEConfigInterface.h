@@ -123,7 +123,6 @@ private:
         IDLE,
         REQUESTED,
         SCANNING,
-        ENCODING,
         DELIVERING,
         COMPLETE
     };
@@ -131,7 +130,6 @@ private:
     uint8_t _scanBuffer[22 * 20];  // max 20 networks * 22 bytes each
     uint16_t _scanBufferLen = 0;
     uint16_t _scanDeliveryOffset = 0;
-    int _scanNetworkCount = 0;
     uint32_t _lastChunkMs = 0;
     static constexpr uint16_t CHUNK_SIZE = 20;
     static constexpr uint32_t CHUNK_INTERVAL_MS = 100;

@@ -6,6 +6,9 @@
 
 extern "C" esp_err_t __real_esp_wifi_connect();
 
+// Replaces esp_wifi_connect() at link time (--wrap in platformio.ini) so SAE can
+// never be selected for a raw PSK: the Arduino library's own connect retry
+// re-applies the STA config with PMF enabled, bypassing this class.
 extern "C" esp_err_t __wrap_esp_wifi_connect() {
     wifi_config_t config;
     esp_err_t result = esp_wifi_get_config(WIFI_IF_STA, &config);

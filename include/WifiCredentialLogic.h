@@ -11,11 +11,11 @@
 // only the derived WPA2 PSK, not the plaintext passphrase. As an intended
 // trade-off, every PSK derivation (fresh provisioning as well as migration)
 // keeps the passphrase on flash until a connection with that PSK actually
-// succeeds, so the only working secret is never erased early. The
-// passphrase-to-PSK derivation happens in the app (turmilab/app); this module also derives it on
-// the device so that already provisioned devices migrate and pre-stage-1 app
-// versions keep working. See AGENTS.md and BLE_PROTOCOL.md for the
-// storage/wire contract.
+// succeeds, so the only working secret is never erased early. The app
+// (turmilab/app) may send a PSK it derived itself; this module also derives it
+// from a passphrase, so that already provisioned devices migrate and
+// passphrase writes keep working. See AGENTS.md for the storage contract and
+// BLE_PROTOCOL.md for the wire contract.
 //
 // A WPA3-only (SAE-only) network needs the passphrase itself, so it is kept
 // there. If a router is reconfigured to WPA3-only after a PSK was stored, the
@@ -54,7 +54,7 @@ enum class ApAuthMode : uint8_t {
 enum class ScanVerdict : uint8_t {
     NotFound,
     Unsupported, // keep the value as-is
-    PskCapable,  // store only the PSK
+    PskCapable,  // derive a PSK; the password stays until the PSK has connected
     SaeOnly,     // keep the passphrase
 };
 

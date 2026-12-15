@@ -14,6 +14,7 @@ TEST_SOURCES = {
     "test_service_change_logic": ["ServiceChangeLogic.cpp"],
     "test_time_display": ["TimeDisplay.cpp", "TimeDisplayLogic.cpp"],
     "test_wifi_credential_logic": ["WifiCredentialLogic.cpp"],
+    "test_wifi_scan_encoding": ["WifiScanEncoding.cpp"],
 }
 
 test_name = env.get("PIOTEST_RUNNING_NAME")

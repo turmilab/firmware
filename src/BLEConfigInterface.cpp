@@ -1069,31 +1069,22 @@ void BLEConfigInterface::_advanceScanStateMachine() {
 }
 
 void BLEConfigInterface::_encodeScanResults(int networkCount) {
-    _scanBufferLen = 0;
+    size_t count = static_cast<size_t>(std::max(networkCount, 0));
+    count = std::min(count, WifiScanEncoding::kMaxNetworks);
 
-    int count = min(networkCount, 20);  // cap at 20 networks
-    for (int i = 0; i < count; i++) {
+    WifiScanEncoding::ScanNetwork networks[WifiScanEncoding::kMaxNetworks];
+    for (size_t i = 0; i < count; i++) {
         String ssid = WiFi.SSID(i);
-        int rssi = WiFi.RSSI(i);
-
-        if (ssid.length() > MAX_SSID_LENGTH) {
-            ssid = ssid.substring(0, MAX_SSID_LENGTH);
+        if (ssid.length() > WifiScanEncoding::kMaxSsidLength) {
+            ssid = ssid.substring(0, WifiScanEncoding::kMaxSsidLength);
         }
-
-        // SSID length byte
-        _scanBuffer[_scanBufferLen++] = ssid.length();
-
-        // SSID characters (padded to MAX_SSID_LENGTH)
-        for (int j = 0; j < ssid.length(); j++) {
-            _scanBuffer[_scanBufferLen++] = ssid[j];
-        }
-        for (int j = ssid.length(); j < MAX_SSID_LENGTH; j++) {
-            _scanBuffer[_scanBufferLen++] = 0x00;
-        }
-
-        // RSSI byte
-        _scanBuffer[_scanBufferLen++] = static_cast<uint8_t>(rssi);
+        networks[i].ssid = std::string(ssid.c_str());
+        networks[i].rssi = static_cast<int8_t>(WiFi.RSSI(i));
+        networks[i].authMode =
+            static_cast<WifiCredentialLogic::ApAuthMode>(WiFi.encryptionType(i));
     }
+
+    _scanBufferLen = WifiScanEncoding::encode(networks, count, _scanBuffer);
 }
 
 void BLEConfigInterface::_deliverNextChunk() {

@@ -5,6 +5,7 @@
 #include <string>
 #include <Arduino.h>
 #include "ServiceChangeLogic.h"
+#include "WifiScanEncoding.h"
 
 class ConnectivityManager;
 class TimeDisplay;
@@ -127,13 +128,12 @@ private:
         COMPLETE
     };
     ScanPhase _scanPhase = ScanPhase::IDLE;
-    uint8_t _scanBuffer[22 * 20];  // max 20 networks * 22 bytes each
+    uint8_t _scanBuffer[WifiScanEncoding::kMaxBufferLength];
     uint16_t _scanBufferLen = 0;
     uint16_t _scanDeliveryOffset = 0;
     uint32_t _lastChunkMs = 0;
     static constexpr uint16_t CHUNK_SIZE = 20;
     static constexpr uint32_t CHUNK_INTERVAL_MS = 100;
-    static constexpr uint8_t MAX_SSID_LENGTH = 20;
 
     // confState tracking
     uint8_t _lastConfState = 0xFF;

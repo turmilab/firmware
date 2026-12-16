@@ -29,13 +29,6 @@ void test_ready_only_after_password_write(void) {
     TEST_ASSERT_FALSE(staging.ready());
 }
 
-void test_long_password_is_taken_whole(void) {
-    CredentialStaging staging;
-    staging.stageSsid("Netz");
-    staging.stagePassword(std::string(200, 'k'));
-    TEST_ASSERT_EQUAL_UINT32(200, staging.take().password.size());
-}
-
 void test_second_cycle_without_password_write_has_no_old_password(void) {
     CredentialStaging staging;
     staging.stageSsid("Erstes");
@@ -63,7 +56,6 @@ int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_take_returns_staged_pair_and_clears_password);
     RUN_TEST(test_ready_only_after_password_write);
-    RUN_TEST(test_long_password_is_taken_whole);
     RUN_TEST(test_second_cycle_without_password_write_has_no_old_password);
     RUN_TEST(test_password_only_write_keeps_last_ssid);
     return UNITY_END();

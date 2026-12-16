@@ -1,0 +1,19 @@
+version: 2
+
+# Proposes updates for pinned GitHub Actions and hash-locked Python packages.
+# Versions published less than seven days ago are held back (cooldown).
+# Pull requests are only opened, never merged automatically.
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

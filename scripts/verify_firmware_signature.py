@@ -5,8 +5,9 @@ Usage:
     python3 scripts/verify_firmware_signature.py <OtaSigningKey.h> <firmware.bin> <firmware.bin.sig>
 
 Exits 0 only when the RSA-2048 RSASSA-PKCS1-v1.5/SHA-256 signature verifies
-against the PEM public key found in the header. Any other outcome exits 1, so
-the release workflow stops before anything is published. Mirrors the device
+against the PEM public key found in the header. A signature that does not verify
+exits 1 and a usage error exits 2, so the release workflow stops before anything
+is published. Mirrors the device
 check in OtaImageVerifier::verify() (src/OtaImageVerifier.cpp).
 """
 import sys

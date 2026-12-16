@@ -26,7 +26,7 @@ script arguments). CI and release run this check before release signing.
 
 No test infrastructure exists for the ESP32 target itself. There is one host-side (`native`)
 PlatformIO test env for the pure-logic modules (`OtaImageVerifier`, `BleAuthFailurePolicy`,
-`OtaUpdater`, `DeviceNameLogic`, `ServiceChangeLogic`, `WifiCredentialLogic`, `WifiScanEncoding`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
+`OtaUpdater`, `DeviceNameLogic`, `ServiceChangeLogic`, `WifiCredentialLogic`, `WifiScanEncoding`, `CredentialStaging`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
 pre-build configuration explicitly selects the source needed by each suite, so hardware-dependent
 sources cannot silently enter the native build:
 
@@ -52,6 +52,8 @@ The firmware is split into eleven modules with a thin orchestrator:
 - **BLEConfigInterface** (`include/BLEConfigInterface.h`, `src/BLEConfigInterface.cpp`) — Owns the entire BLE stack: server, service, 14 characteristics (confState, SSID, password, scanState, scanList, brightness, firmwareVersion, otaControl, rainbow, schedule, separatorConfig, wifiReset, deviceName, deviceNameControl), callback dispatch. BLE callbacks stage values in private fields; `tick()` dispatches to ConnectivityManager and TimeDisplay (cross-task safe). Non-blocking scan state machine with chunked 20-byte notifications. For OTA, it tears down BLE to free ~60-80KB heap for TLS, then drives `OtaUpdater` through real WiFi, flash, mbedTLS, display, and restart adapters. 3 public methods: `begin()`, `tick()`, `isClientConnected()`.
 
 - **WifiCredentialLogic** (`include/WifiCredentialLogic.h`, `src/WifiCredentialLogic.cpp`) - Arduino-free decisions for what WiFi credential to persist and connect with, over the injected `IWifiCredentialStore`. Host-testable - see `test/test_wifi_credential_logic`.
+
+- **CredentialStaging** (`include/CredentialStaging.h`, `src/CredentialStaging.cpp`) - Arduino-free holder for the SSID/password between BLE callbacks and `tick()`; `take()` hands them over once and wipes them. The password characteristic is write-only and both characteristic values are emptied after each write. Host-testable - see `test/test_credential_staging`.
 
 - **WifiScanEncoding** (`include/WifiScanEncoding.h`, `src/WifiScanEncoding.cpp`) - Pure function, no Arduino/ESP-IDF dependency: encodes WiFi scan results (SSID, RSSI, per-network auth mode) into the `scanList` payload; the wire format is documented in the header. Host-testable - see `test/test_wifi_scan_encoding`.
 

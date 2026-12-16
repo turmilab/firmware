@@ -75,6 +75,13 @@ write to an **active, visible pairing step**. It does **not** authenticate the p
 still pair, and an active MITM during the initial pairing handshake is not defeated. Genuine
 peer authentication requires the passkey-display upgrade in the hardening note below.
 
+**Follow-up (password read-back):** the password characteristic was originally readable and kept
+the last written value, so any bonded peer in range could read it until restart. It is now
+write-only (`ESP_GATT_PERM_WRITE_ENCRYPTED`, no read property). The stored characteristic value
+and the staged copy are cleared once the credentials are handed over, including after a long
+write. The SSID characteristic remains readable (clients use the read to trigger pairing) but is
+also emptied after a write.
+
 ---
 
 ## Finding 3 — No firmware image signing / secure boot (MEDIUM)

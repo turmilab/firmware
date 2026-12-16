@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CredentialStaging.h"
+
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -87,9 +89,7 @@ private:
     volatile bool _serviceChangeRequested = false;
 
     // Staged values from callbacks (consumed in tick)
-    String _pendingSsid;
-    String _pendingPassword;
-    bool _credentialsReady = false;
+    CredentialStaging _credentials;
     bool _brightnessReady = false;
     uint8_t _pendingBrightnessValue = 0;
     bool _scanRequested = false;

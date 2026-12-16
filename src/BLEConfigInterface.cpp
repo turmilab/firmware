@@ -119,6 +119,8 @@ public:
     void onWrite(BLECharacteristic* pChar) override {
         std::string value = pChar->getValue();
         _owner._stageSSID(value.c_str(), value.length());
+        // Stays readable (iOS triggers pairing with the read) but returns empty.
+        pChar->setValue("");
     }
 
 private:
@@ -132,6 +134,8 @@ public:
     void onWrite(BLECharacteristic* pChar) override {
         std::string value = pChar->getValue();
         _owner._stagePassword(value.c_str(), value.length());
+        // The BLE library keeps the written value in RAM until restart; empty it.
+        pChar->setValue("");
     }
 
 private:
@@ -619,7 +623,7 @@ void BLEConfigInterface::begin(const char* firmwareVersion) {
 
     _pPassword = pService->createCharacteristic(
         CONF_PASSWORD_UUID,
-        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+        BLECharacteristic::PROPERTY_WRITE);
 
     _pScanState = pService->createCharacteristic(
         SCAN_STATE_UUID,
@@ -694,7 +698,8 @@ void BLEConfigInterface::begin(const char* firmwareVersion) {
     const esp_gatt_perm_t encPerm = static_cast<esp_gatt_perm_t>(
         ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
     _pSsid->setAccessPermissions(encPerm);
-    _pPassword->setAccessPermissions(encPerm);
+    // Write-only: the password is never readable back.
+    _pPassword->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
     _pOtaControl->setAccessPermissions(encPerm);
     _pWifiReset->setAccessPermissions(encPerm);
     _pDeviceNameControl->setAccessPermissions(encPerm);
@@ -749,13 +754,12 @@ bool BLEConfigInterface::isClientConnected() const {
 }
 
 void BLEConfigInterface::_stageSSID(const char* ssid, size_t len) {
-    _pendingSsid = String(ssid);
-    Serial.println("BLE: SSID staged: " + _pendingSsid);
+    _credentials.stageSsid(std::string(ssid));
+    Serial.println("BLE: SSID staged");
 }
 
 void BLEConfigInterface::_stagePassword(const char* password, size_t len) {
-    _pendingPassword = String(password);
-    _credentialsReady = true;
+    _credentials.stagePassword(std::string(password));
     Serial.println("BLE: Password staged, credentials ready");
 }
 
@@ -891,10 +895,10 @@ void BLEConfigInterface::_dispatchStagedValues() {
         _applyDeviceName();
     }
 
-    if (_credentialsReady) {
-        _credentialsReady = false;
+    if (_credentials.ready()) {
         Serial.println("BLE: Dispatching credentials to ConnectivityManager");
-        _connectivity.applyCredentials(_pendingSsid, _pendingPassword);
+        CredentialStaging::Credentials creds = _credentials.take();
+        _connectivity.applyCredentials(String(creds.ssid.c_str()), String(creds.password.c_str()));
     }
 
     if (_brightnessReady) {

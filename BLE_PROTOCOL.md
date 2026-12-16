@@ -34,7 +34,13 @@ Existing characteristic UUIDs and behavior are unchanged.
 
 ## WiFi password
 
-The password characteristic (`4fafff03-...`) also accepts a 64-hex-character value
+The password characteristic (`4fafff03-...`) is write-only (encrypted link required); it has no read
+property, and the firmware empties its stored value and its staging copy once the credentials are
+handed to the WiFi layer. The SSID characteristic (`4fafff02-...`) stays readable, so a read still
+causes the pairing request, but it returns an empty value after a write. Firmware older than this
+change allowed reading back the last-written password until restart; clients never need to.
+
+The password characteristic also accepts a 64-hex-character value
 (either case), treated as a raw WPA2 PSK instead of a plaintext passphrase (stage 1 of
 the WiFi credential security plan). A plaintext passphrase (8-63 characters) and shorter
 values (empty for an open network, short WEP keys) are accepted as before.

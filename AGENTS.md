@@ -41,7 +41,7 @@ Pull requests and pushes to `main` run native tests and an `esp32dev` build in
 
 ## Architecture
 
-The firmware is split into eleven modules with a thin orchestrator:
+The firmware is split into twelve modules with a thin orchestrator:
 
 ### Modules
 
@@ -53,7 +53,7 @@ The firmware is split into eleven modules with a thin orchestrator:
 
 - **WifiCredentialLogic** (`include/WifiCredentialLogic.h`, `src/WifiCredentialLogic.cpp`) - Arduino-free decisions for what WiFi credential to persist and connect with, over the injected `IWifiCredentialStore`. Host-testable - see `test/test_wifi_credential_logic`.
 
-- **CredentialStaging** (`include/CredentialStaging.h`, `src/CredentialStaging.cpp`) - Arduino-free holder for the SSID/password between BLE callbacks and `tick()`; `take()` hands them over once and wipes them. The password characteristic is write-only and both characteristic values are emptied after each write. Host-testable - see `test/test_credential_staging`.
+- **CredentialStaging** (`include/CredentialStaging.h`, `src/CredentialStaging.cpp`) - Arduino-free holder for the SSID/password between BLE callbacks and `tick()`; `take()` hands the password over once and clears it; the SSID stays staged. The password characteristic is write-only and both characteristic values are emptied after each write. Host-testable - see `test/test_credential_staging`.
 
 - **WifiScanEncoding** (`include/WifiScanEncoding.h`, `src/WifiScanEncoding.cpp`) - Pure function, no Arduino/ESP-IDF dependency: encodes WiFi scan results (SSID, RSSI, per-network auth mode) into the `scanList` payload; the wire format is documented in the header. Host-testable - see `test/test_wifi_scan_encoding`.
 
@@ -85,6 +85,7 @@ BLEConfigInterface → OtaImageVerifier (production verifier adapter)
 OtaUpdater → injected HTTP/update/hash/verifier/progress/restart interfaces
 BLEConfigInterface → BleAuthFailurePolicy (bond-removal decision on auth failure)
 BLEConfigInterface → DeviceNameLogic (device-name write validation)
+BLEConfigInterface → CredentialStaging (staged SSID/password between BLE callbacks and tick)
 BLEConfigInterface → ConnectivityManager (credentials, scan, state)
 BLEConfigInterface → TimeDisplay (brightness)
 TimeDisplay → TimeDisplayLogic

@@ -3,8 +3,9 @@
 #include <string>
 
 // Holds a WiFi SSID/password pair between the BLE write callbacks and the main
-// loop. The secret leaves this object exactly once: take() hands it over and
-// wipes both fields, so nothing keeps the last-sent credentials afterwards.
+// loop. The staged password leaves this object exactly once, in take(); the
+// SSID stays staged so a later password-only write still applies to the last
+// SSID that was sent.
 class CredentialStaging {
 public:
     struct Credentials {
@@ -18,10 +19,9 @@ public:
     // True once a password write has completed since the last take().
     bool ready() const { return _ready; }
 
-    // Returns the staged pair, clears it and resets ready().
+    // Clears ready() first, so a password staged concurrently by the BLE task
+    // is either part of this result or leaves ready() set for the next call.
     Credentials take();
-
-    bool holdsSecret() const { return !_ssid.empty() || !_password.empty(); }
 
 private:
     std::string _ssid;

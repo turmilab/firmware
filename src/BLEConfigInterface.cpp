@@ -134,7 +134,7 @@ public:
     void onWrite(BLECharacteristic* pChar) override {
         std::string value = pChar->getValue();
         _owner._stagePassword(value.c_str(), value.length());
-        // The stack keeps the written value and would serve it to any later read.
+        // The BLE library keeps the written value in RAM until restart; empty it.
         pChar->setValue("");
     }
 

@@ -8,6 +8,7 @@
 #include "OtaUpdater.h"
 #include "BleAuthFailurePolicy.h"
 #include "DeviceNameLogic.h"
+#include "NvsClear.h"
 
 #include <BLEDevice.h>
 #include <BLEUtils.h>
@@ -829,12 +830,7 @@ void BLEConfigInterface::_performReset(ResetLogic::Command command) {
             _owner._pendingDeviceName.clear();
             _owner._nameAdvertisingRefreshRequested = false;
 
-            Preferences namePrefs;
-            bool cleared = false;
-            if (namePrefs.begin(kDeviceNameNvsNamespace, false)) {
-                cleared = namePrefs.clear();
-                namePrefs.end();
-            }
+            const bool cleared = NvsClear::clearNamespace(kDeviceNameNvsNamespace);
 
             _owner._deviceName = DeviceNameLogic::kDefaultName;
             if (_owner._pDeviceName != nullptr) {
@@ -873,13 +869,7 @@ void BLEConfigInterface::_performReset(ResetLogic::Command command) {
         }
 
         bool clearPairKeys() override {
-            Preferences pairPrefs;
-            if (!pairPrefs.begin(kPairKeysNvsNamespace, false)) {
-                return false;
-            }
-            const bool cleared = pairPrefs.clear();
-            pairPrefs.end();
-            return cleared;
+            return NvsClear::clearNamespace(kPairKeysNvsNamespace);
         }
 
         void removeAllBleBonds() override {

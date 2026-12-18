@@ -1,4 +1,5 @@
 #include "TimeDisplayPlatform.h"
+#include "NvsClear.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -54,17 +55,9 @@ void PreferencesDisplaySettings::saveSeparator(const TimeDisplayLogic::Separator
 }
 
 bool PreferencesDisplaySettings::clearSchedule() {
-    Preferences prefs;
-    if (!prefs.begin("schedule", false)) return false;
-    const bool cleared = prefs.clear();
-    prefs.end();
-    return cleared;
+    return NvsClear::clearNamespace("schedule");
 }
 
 bool PreferencesDisplaySettings::clearSeparator() {
-    Preferences prefs;
-    if (!prefs.begin("separator", false)) return false;
-    const bool cleared = prefs.clear();
-    prefs.end();
-    return cleared;
+    return NvsClear::clearNamespace("separator");
 }

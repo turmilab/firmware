@@ -88,7 +88,7 @@ private:
     void _advanceScan();
     void _finishCredentialScan(int networkCount);
     void _advanceConnection();
-    void _disconnect();
+    void _disconnect(bool eraseStaConfig = false);
     const std::string& _activeSecret() const;
     void _connect();
     void _startConnect();

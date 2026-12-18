@@ -1,5 +1,5 @@
 // Host-side tests for ResetLogic command parsing and reset orchestration
-// (TUF-15: separate BLE factory-reset alongside reset-wifi).
+// (separate BLE factory-reset alongside reset-wifi).
 // Run with `pio test -e native`.
 #include <unity.h>
 

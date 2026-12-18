@@ -39,10 +39,9 @@ public:
     // display settings and their GATT values to defaults.
     virtual bool resetDisplaySettings() = 0;
 
-    // Clears the "pair_keys" NVS namespace (forward-compatible for TUF-14).
+    // Clears the "pair_keys" NVS namespace (forward-compatible for pairing keys).
     virtual bool clearPairKeys() = 0;
 
-    // Removes all persisted Bluedroid BLE bonds.
     virtual void removeAllBleBonds() = 0;
 
     // Notifies the client on CONF_WIFI_RESET_UUID.

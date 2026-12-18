@@ -1,4 +1,5 @@
 #include "ConnectivityManager.h"
+#include "NvsClear.h"
 #include "WifiCredentialLogic.h"
 #include <WiFi.h>
 #include <Preferences.h>
@@ -352,8 +353,10 @@ int ConnectivityManager::checkScanResults() {
     return _bleScanResultCount;
 }
 
-void ConnectivityManager::_disconnect() {
-    WiFi.disconnect();
+void ConnectivityManager::_disconnect(bool eraseStaConfig) {
+    // With WiFi.persistent(false), eraseap=true also clears the driver's RAM
+    // STA config so WiFiGeneric::DoReconnect cannot retry erased credentials.
+    WiFi.disconnect(false, eraseStaConfig);
     _state = ConnectivityState::DISCONNECTED;
     _connectRequested = false;
 }
@@ -396,18 +399,12 @@ bool ConnectivityManager::clearCredentials() {
     _credential = {};
     _pending = {};
     _pendingSource = PendingSource::NONE;
+    _usingFallback = false;
 
-    bool credentialsCleared = false;
-    {
-        Preferences prefs;
-        if (prefs.begin(kCredentialsNamespace, false)) {
-            credentialsCleared = prefs.clear();
-            prefs.end();
-        }
-    }
+    const bool credentialsCleared = NvsClear::clearNamespace(kCredentialsNamespace);
     const bool driverCleared = _eraseDriverPersistedConfig();
 
-    _disconnect();
+    _disconnect(true);
     _hasValidTime = false;
     Serial.println("ConnectivityManager: WiFi credentials cleared");
     return credentialsCleared && driverCleared;
@@ -417,17 +414,8 @@ bool ConnectivityManager::_eraseDriverPersistedConfig() {
     // Clears whatever the ESP-IDF WiFi driver already wrote to its own
     // "nvs.net80211" NVS namespace on an earlier, pre-stage-1 boot (see the
     // comment in begin()), without touching this project's "credentials" or
-    // any other namespace. WiFi.persistent(false) stops further writes
-    // there; nvs_erase_all on an already-empty namespace is a harmless no-op,
-    // so this can be called unconditionally whenever a credentials write,
-    // migration or reset might have just made it stale.
-    Preferences driverPrefs;
-    if (!driverPrefs.begin("nvs.net80211", false)) {
-        return false;
-    }
-    const bool cleared = driverPrefs.clear();
-    driverPrefs.end();
-    return cleared;
+    // any other namespace or creating the namespace when absent.
+    return NvsClear::clearNamespace("nvs.net80211");
 }
 
 void ConnectivityManager::_loadCredentials() {

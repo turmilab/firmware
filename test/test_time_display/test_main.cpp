@@ -318,8 +318,8 @@ void test_time_display_persists_only_valid_payloads(void) {
     TEST_ASSERT_EQUAL_INT(0, settings.separatorSaves);
 }
 
-// Intent (TUF-15): factory reset clears schedule/separator storage and restores
-// default display settings (schedule off 08:00-23:00, separator blink 1s, brightness 100).
+// Factory reset clears schedule/separator storage and restores default display
+// settings (schedule off 08:00-23:00, separator blink 1s, brightness 100).
 void test_time_display_reset_settings_restores_defaults_and_clears_store(void) {
     FakeStrip strip;
     FakeClock clock;

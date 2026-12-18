@@ -41,7 +41,7 @@ Pull requests and pushes to `main` run native tests and an `esp32dev` build in
 
 ## Architecture
 
-The firmware is split into twelve modules with a thin orchestrator:
+The firmware is split into thirteen modules with a thin orchestrator:
 
 ### Modules
 

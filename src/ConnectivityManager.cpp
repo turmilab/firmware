@@ -392,23 +392,28 @@ bool ConnectivityManager::_checkTimeValid() {
     return timeinfo.tm_year > MIN_VALID_YEAR;
 }
 
-void ConnectivityManager::clearCredentials() {
+bool ConnectivityManager::clearCredentials() {
     _credential = {};
     _pending = {};
     _pendingSource = PendingSource::NONE;
 
-    Preferences prefs;
-    prefs.begin(kCredentialsNamespace, false);
-    prefs.clear();
-    prefs.end();
-    _eraseDriverPersistedConfig();
+    bool credentialsCleared = false;
+    {
+        Preferences prefs;
+        if (prefs.begin(kCredentialsNamespace, false)) {
+            credentialsCleared = prefs.clear();
+            prefs.end();
+        }
+    }
+    const bool driverCleared = _eraseDriverPersistedConfig();
 
     _disconnect();
     _hasValidTime = false;
     Serial.println("ConnectivityManager: WiFi credentials cleared");
+    return credentialsCleared && driverCleared;
 }
 
-void ConnectivityManager::_eraseDriverPersistedConfig() {
+bool ConnectivityManager::_eraseDriverPersistedConfig() {
     // Clears whatever the ESP-IDF WiFi driver already wrote to its own
     // "nvs.net80211" NVS namespace on an earlier, pre-stage-1 boot (see the
     // comment in begin()), without touching this project's "credentials" or
@@ -417,10 +422,12 @@ void ConnectivityManager::_eraseDriverPersistedConfig() {
     // so this can be called unconditionally whenever a credentials write,
     // migration or reset might have just made it stale.
     Preferences driverPrefs;
-    if (driverPrefs.begin("nvs.net80211", false)) {
-        driverPrefs.clear();
-        driverPrefs.end();
+    if (!driverPrefs.begin("nvs.net80211", false)) {
+        return false;
     }
+    const bool cleared = driverPrefs.clear();
+    driverPrefs.end();
+    return cleared;
 }
 
 void ConnectivityManager::_loadCredentials() {

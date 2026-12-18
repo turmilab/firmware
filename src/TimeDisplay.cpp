@@ -97,6 +97,15 @@ void TimeDisplay::getSeparatorConfigBytes(uint8_t out[2]) const {
     out[1] = _separator.intervalSeconds;
 }
 
+bool TimeDisplay::resetSettings() {
+    _schedule = TimeDisplayLogic::Schedule{};
+    _separator = TimeDisplayLogic::SeparatorConfig{};
+    setBrightness(TimeDisplayLogic::BrightnessState{}.current);
+    const bool scheduleCleared = _settings.clearSchedule();
+    const bool separatorCleared = _settings.clearSeparator();
+    return scheduleCleared && separatorCleared;
+}
+
 void TimeDisplay::_showFrame(const TimeDisplayLogic::Frame& frame) {
     for (uint8_t i = 0; i < TimeDisplayLogic::kLedCount; ++i) {
         _strip.setPixelColor(i, frame.pixels[i]);

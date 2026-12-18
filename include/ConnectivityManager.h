@@ -37,8 +37,8 @@ public:
     int checkScanResults();
 
     // Erases WiFi credentials from NVS and disconnects WiFi immediately.
-    // Called from BLE when the user requests a WiFi reset.
-    void clearCredentials();
+    // Returns false if either NVS namespace failed to clear.
+    bool clearCredentials();
 
 private:
     // Configuration
@@ -96,5 +96,5 @@ private:
     void _configureNtp();
     bool _checkTimeValid();
     void _loadCredentials();
-    void _eraseDriverPersistedConfig();
+    bool _eraseDriverPersistedConfig();
 };

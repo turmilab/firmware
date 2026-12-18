@@ -26,7 +26,7 @@ script arguments). CI and release run this check before release signing.
 
 No test infrastructure exists for the ESP32 target itself. There is one host-side (`native`)
 PlatformIO test env for the pure-logic modules (`OtaImageVerifier`, `BleAuthFailurePolicy`,
-`OtaUpdater`, `DeviceNameLogic`, `ServiceChangeLogic`, `WifiCredentialLogic`, `WifiScanEncoding`, `CredentialStaging`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
+`OtaUpdater`, `DeviceNameLogic`, `ResetLogic`, `ServiceChangeLogic`, `WifiCredentialLogic`, `WifiScanEncoding`, `CredentialStaging`) and for `TimeDisplayLogic`/`TimeDisplay` (`test/test_time_display`); its
 pre-build configuration explicitly selects the source needed by each suite, so hardware-dependent
 sources cannot silently enter the native build:
 
@@ -67,6 +67,8 @@ The firmware is split into twelve modules with a thin orchestrator:
 
 - **DeviceNameLogic** (`include/DeviceNameLogic.h`, `src/DeviceNameLogic.cpp`) — Pure function, no Arduino/ESP-IDF dependency: validates and normalizes a raw BLE device-name write (trim, 1-20 characters, allowed character set, UTF-8 byte limit). Host-testable — see `test/test_device_name`. The wire contract is owned by `BLE_PROTOCOL.md`.
 
+- **ResetLogic** (`include/ResetLogic.h`, `src/ResetLogic.cpp`) — Pure logic, no Arduino/ESP-IDF dependency: parses `reset-wifi` and `factory-reset` writes to `CONF_WIFI_RESET_UUID` and orchestrates NVS clearing, status notification, bond removal, and disconnect over `IResetActions`. Host-testable — see `test/test_reset_logic`. The wire contract is owned by `BLE_PROTOCOL.md`.
+
 - **ServiceChangeLogic** (`include/ServiceChangeLogic.h`, `src/ServiceChangeLogic.cpp`) - Pure function: decides when the stored firmware-version marker requires a GATT Service Changed indication and when to persist it. `BLEConfigInterface` runs Bluedroid's internal path on the BTU task; the build guards, IDF pin and rationale are in code comments, and the wire behavior is owned by `BLE_PROTOCOL.md`. Host-testable - see `test/test_service_change_logic`.
 
 ### Shared Types
@@ -85,6 +87,7 @@ BLEConfigInterface → OtaImageVerifier (production verifier adapter)
 OtaUpdater → injected HTTP/update/hash/verifier/progress/restart interfaces
 BLEConfigInterface → BleAuthFailurePolicy (bond-removal decision on auth failure)
 BLEConfigInterface → DeviceNameLogic (device-name write validation)
+BLEConfigInterface → ResetLogic (reset-wifi and factory-reset dispatch)
 BLEConfigInterface → CredentialStaging (staged SSID/password between BLE callbacks and tick)
 BLEConfigInterface → ConnectivityManager (credentials, scan, state)
 BLEConfigInterface → TimeDisplay (brightness)
@@ -121,7 +124,7 @@ ConnectivityManager and TimeDisplay have no knowledge of BLE.
 - `#define DEBUG` enables serial debug output
 - `FIRMWARE_VERSION` is defined at the top of `src/ESP32_BLE_WIFI_SCAN_FEAT.cpp` (single source of truth) - published releases on GitHub Releases
 - Separator config persisted in NVS via Preferences (namespace: "separator", keys: "mode", "ival") — modes: 0=off, 1=on, 2=blink; intervalSeconds 1–60
-- WiFi reset: app writes `"reset-wifi"` to `wifiReset` characteristic (`4fafff0c-...`); firmware erases NVS credentials, disconnects WiFi, notifies `"reset-ok"` (or `"reset-fail:<msg>"` on error). BLE stays alive.
+- WiFi reset and factory reset: `CONF_WIFI_RESET_UUID` (`4fafff0c-...`, encrypted write + notify) accepts `"reset-wifi"` (erases `credentials` and `nvs.net80211`, disconnects WiFi, notifies `"reset-ok"` or `"reset-fail:storage"`, keeps BLE alive) and `"factory-reset"` (erases `credentials`, `nvs.net80211`, `device`, `schedule`, `separator`, and `pair_keys`, restores `"Turmi"` and display defaults, keeps `gatt_cache`/`version` untouched, notifies `"factory-reset-ok"` or `"factory-reset-fail:storage"`, then removes all Bluedroid BLE bonds and disconnects BLE so advertising restarts as `"Turmi"`). See `BLE_PROTOCOL.md`.
 
 ## Maintaining this file
 

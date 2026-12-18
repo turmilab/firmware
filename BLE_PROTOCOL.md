@@ -55,6 +55,28 @@ Known limitation: a rejected password write (longer than 64 characters, 64 chara
 that are not valid hex, or a raw PSK for an SAE-only network) is not surfaced to the app
 beyond the serial log. The app should validate the value's shape itself before writing it.
 
+## WiFi reset and factory reset
+
+| Characteristic | UUID | Properties | Format |
+| --- | --- | --- | --- |
+| Reset control (`CONF_WIFI_RESET_UUID`) | `4fafff0c-1fb5-459e-8fcc-c5c9c331914b` | Write, Notify | UTF-8 command write; status on notify |
+
+Writes to `4fafff0c-...` require an encrypted, bonded BLE link. Two exact commands are
+supported; unknown or malformed writes are ignored:
+
+- `reset-wifi`: erases only WiFi credentials (`credentials` and `nvs.net80211`), clears
+  any staged credentials, and disconnects WiFi. Notifies `reset-ok` (or
+  `reset-fail:storage` on an NVS error). Device name, display settings, BLE bonds, and
+  the active BLE connection stay intact.
+- `factory-reset`: erases the `credentials`, `nvs.net80211`, `device`, `schedule`,
+  `separator`, and `pair_keys` NVS namespaces, restores the live device name to `Turmi`
+  (GAP, `deviceName` characteristic, and scan response), resets display schedule,
+  separator, and brightness to defaults, and leaves `gatt_cache`/`version` untouched. On
+  an NVS storage error, it notifies `factory-reset-fail:storage` without disconnecting.
+  On success, it notifies `factory-reset-ok`, waits briefly for delivery, removes all
+  stored Bluedroid BLE bonds, and disconnects the BLE client so advertising restarts
+  with the default name `Turmi`.
+
 ## GATT service cache invalidation
 
 The ESP32 Arduino framework in this project uses the Bluedroid BLE stack with

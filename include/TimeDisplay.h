@@ -21,6 +21,8 @@ public:
     virtual void saveSchedule(const TimeDisplayLogic::Schedule& schedule) = 0;
     virtual void loadSeparator(TimeDisplayLogic::SeparatorConfig& config) = 0;
     virtual void saveSeparator(const TimeDisplayLogic::SeparatorConfig& config) = 0;
+    virtual bool clearSchedule() = 0;
+    virtual bool clearSeparator() = 0;
 };
 
 class TimeDisplay {
@@ -53,6 +55,10 @@ public:
     // Loads the persisted separator config from the injected settings store. Call once in setup().
     void loadSeparatorConfig();
     void getSeparatorConfigBytes(uint8_t out[2]) const;
+
+    // Resets schedule, separator, and brightness to defaults and clears the
+    // schedule and separator namespaces in the settings store.
+    bool resetSettings();
 
     // Blocking rainbow animation (original style). Accepts an optional callback
     // invoked each color cycle (~2.5 s) so the caller can keep BLE dispatch alive.

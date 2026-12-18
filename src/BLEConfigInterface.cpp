@@ -25,6 +25,7 @@
 #include <Arduino.h>
 #include <mbedtls/md.h>
 #include <algorithm>
+#include <new>
 
 #if !defined(CONFIG_BLUEDROID_ENABLED)
 #error "Service Changed handling requires the Bluedroid BLE stack"
@@ -92,6 +93,8 @@ constexpr const char* kDeviceNameNvsNamespace = "device";
 constexpr const char* kDeviceNameNvsKey = "name";
 constexpr const char* kGattChangeNvsNamespace = "gatt_cache";
 constexpr const char* kGattChangeNvsKey = "version";
+constexpr const char* kPairKeysNvsNamespace = "pair_keys";
+constexpr uint32_t kFactoryResetNotifySettleMs = 200;
 }
 
 // --- BLE Callback Classes (private to this translation unit) ---
@@ -238,9 +241,11 @@ public:
     explicit WifiResetCallbacks(BLEConfigInterface& owner) : _owner(owner) {}
 
     void onWrite(BLECharacteristic* pChar) override {
-        std::string value = pChar->getValue();
-        if (String(value.c_str()) == "reset-wifi") {
-            _owner._stageWifiReset();
+        const std::string value = pChar->getValue();
+        const ResetLogic::Command command = ResetLogic::parseCommand(
+            reinterpret_cast<const uint8_t*>(value.data()), value.size());
+        if (command != ResetLogic::Command::None) {
+            _owner._stageResetCommand(command);
         }
     }
 
@@ -796,9 +801,11 @@ void BLEConfigInterface::_stageSeparatorConfig(const uint8_t* payload, size_t le
         payload[0], payload[1]);
 }
 
-void BLEConfigInterface::_stageWifiReset() {
-    _wifiResetRequested = true;
-    Serial.println("BLE: WiFi reset staged");
+void BLEConfigInterface::_stageResetCommand(ResetLogic::Command command) {
+    _pendingResetCommand = command;
+    Serial.println(command == ResetLogic::Command::FactoryReset
+        ? "BLE: Factory reset staged"
+        : "BLE: WiFi reset staged");
 }
 
 void BLEConfigInterface::_stageDeviceName(const uint8_t* name, size_t len) {
@@ -807,14 +814,136 @@ void BLEConfigInterface::_stageDeviceName(const uint8_t* name, size_t len) {
     Serial.printf("BLE: Device name write staged (%u bytes)\n", static_cast<unsigned>(len));
 }
 
-void BLEConfigInterface::_performWifiReset() {
-    Serial.println("BLE: Resetting WiFi credentials");
-    _connectivity.clearCredentials();
-    if (_pWifiReset) {
-        _pWifiReset->setValue("reset-ok");
-        _pWifiReset->notify();
+void BLEConfigInterface::_performReset(ResetLogic::Command command) {
+    class BleResetActions final : public ResetLogic::IResetActions {
+    public:
+        explicit BleResetActions(BLEConfigInterface& owner) : _owner(owner) {}
+
+        bool clearWifiCredentials() override {
+            _owner._credentials.clear();
+            return _owner._connectivity.clearCredentials();
+        }
+
+        bool resetDeviceName() override {
+            _owner._deviceNameReady = false;
+            _owner._pendingDeviceName.clear();
+            _owner._nameAdvertisingRefreshRequested = false;
+
+            Preferences namePrefs;
+            bool cleared = false;
+            if (namePrefs.begin(kDeviceNameNvsNamespace, false)) {
+                cleared = namePrefs.clear();
+                namePrefs.end();
+            }
+
+            _owner._deviceName = DeviceNameLogic::kDefaultName;
+            if (_owner._pDeviceName != nullptr) {
+                _owner._pDeviceName->setValue(_owner._deviceName.c_str());
+                _owner._pDeviceName->notify();
+            }
+            if (_owner._pDeviceNameControl != nullptr) {
+                _owner._pDeviceNameControl->setValue("name-ok");
+            }
+            _owner._refreshAdvertisingName(false);
+            return cleared;
+        }
+
+        bool resetDisplaySettings() override {
+            _owner._scheduleReady = false;
+            _owner._separatorConfigReady = false;
+            _owner._brightnessReady = false;
+
+            const bool cleared = _owner._display.resetSettings();
+            if (_owner._pSchedule != nullptr) {
+                uint8_t scheduleBytes[5];
+                _owner._display.getScheduleBytes(scheduleBytes);
+                _owner._pSchedule->setValue(scheduleBytes, 5);
+            }
+            if (_owner._pSeparatorConfig != nullptr) {
+                uint8_t separatorBytes[2];
+                _owner._display.getSeparatorConfigBytes(separatorBytes);
+                _owner._pSeparatorConfig->setValue(separatorBytes, 2);
+            }
+            if (_owner._pBrightness != nullptr) {
+                uint8_t defaultBrightness = TimeDisplayLogic::BrightnessState{}.current;
+                _owner._pBrightness->setValue(&defaultBrightness, 1);
+                _owner._pBrightness->notify();
+            }
+            return cleared;
+        }
+
+        bool clearPairKeys() override {
+            Preferences pairPrefs;
+            if (!pairPrefs.begin(kPairKeysNvsNamespace, false)) {
+                return false;
+            }
+            const bool cleared = pairPrefs.clear();
+            pairPrefs.end();
+            return cleared;
+        }
+
+        void removeAllBleBonds() override {
+            _owner._removeAllBleBonds();
+        }
+
+        void notifyStatus(const char* status) override {
+            if (_owner._pWifiReset != nullptr) {
+                _owner._pWifiReset->setValue(status);
+                _owner._pWifiReset->notify();
+            }
+            Serial.printf("BLE: Reset status notified: %s\n", status);
+        }
+
+        void waitForNotifyDelivery() override {
+            delay(kFactoryResetNotifySettleMs);
+        }
+
+        void disconnectBleClient() override {
+            if (_owner._pServer != nullptr && _owner._clientConnected) {
+                _owner._pServer->disconnect(_owner._pServer->getConnId());
+                Serial.println("BLE: Disconnecting client after factory reset");
+            } else {
+                _owner._refreshAdvertisingName(true);
+            }
+        }
+
+    private:
+        BLEConfigInterface& _owner;
+    };
+
+    Serial.println(command == ResetLogic::Command::FactoryReset
+        ? "BLE: Performing factory reset"
+        : "BLE: Resetting WiFi credentials");
+    BleResetActions actions(*this);
+    ResetLogic::execute(command, actions);
+}
+
+void BLEConfigInterface::_removeAllBleBonds() {
+    int bondCount = esp_ble_get_bond_device_num();
+    if (bondCount <= 0) {
+        Serial.println("BLE: No stored bonds to remove");
+        return;
     }
-    Serial.println("BLE: WiFi reset complete, notified reset-ok");
+
+    esp_ble_bond_dev_t* bonds = new (std::nothrow) esp_ble_bond_dev_t[bondCount];
+    if (bonds == nullptr) {
+        Serial.println("BLE: Out of memory while listing BLE bonds");
+        return;
+    }
+
+    const esp_err_t listErr = esp_ble_get_bond_device_list(&bondCount, bonds);
+    if (listErr != ESP_OK) {
+        Serial.printf("BLE: Could not list BLE bonds (%s)\n", esp_err_to_name(listErr));
+        delete[] bonds;
+        return;
+    }
+
+    for (int i = 0; i < bondCount; ++i) {
+        const esp_err_t rmErr = esp_ble_remove_bond_device(bonds[i].bd_addr);
+        Serial.printf("BLE: Removed bond %d/%d (%s)\n",
+            i + 1, bondCount, esp_err_to_name(rmErr));
+    }
+    delete[] bonds;
 }
 
 void BLEConfigInterface::_stageRainbow(bool active) {
@@ -927,9 +1056,10 @@ void BLEConfigInterface::_dispatchStagedValues() {
         _performOta(_pendingOtaUrl);
     }
 
-    if (_wifiResetRequested) {
-        _wifiResetRequested = false;
-        _performWifiReset();
+    const ResetLogic::Command resetCommand = _pendingResetCommand;
+    if (resetCommand != ResetLogic::Command::None) {
+        _pendingResetCommand = ResetLogic::Command::None;
+        _performReset(resetCommand);
     }
 }
 

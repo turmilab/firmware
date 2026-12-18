@@ -52,11 +52,25 @@ void test_password_only_write_keeps_last_ssid(void) {
     TEST_ASSERT_EQUAL_STRING("zwei-zwei-zwei", got.password.c_str());
 }
 
+void test_clear_erases_staged_ssid_and_password(void) {
+    CredentialStaging staging;
+    staging.stageSsid("Heimnetz");
+    staging.stagePassword("geheim");
+    TEST_ASSERT_TRUE(staging.ready());
+
+    staging.clear();
+    TEST_ASSERT_FALSE(staging.ready());
+    CredentialStaging::Credentials got = staging.take();
+    TEST_ASSERT_EQUAL_STRING("", got.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", got.password.c_str());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_take_returns_staged_pair_and_clears_password);
     RUN_TEST(test_ready_only_after_password_write);
     RUN_TEST(test_second_cycle_without_password_write_has_no_old_password);
     RUN_TEST(test_password_only_write_keeps_last_ssid);
+    RUN_TEST(test_clear_erases_staged_ssid_and_password);
     return UNITY_END();
 }

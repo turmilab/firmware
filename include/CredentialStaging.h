@@ -23,6 +23,9 @@ public:
 
     Credentials take();
 
+    // Clears any staged SSID and password without returning them.
+    void clear();
+
 private:
     mutable std::mutex _mutex;
     std::string _ssid;

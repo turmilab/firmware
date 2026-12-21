@@ -18,4 +18,6 @@ public:
     void saveSchedule(const TimeDisplayLogic::Schedule& schedule) override;
     void loadSeparator(TimeDisplayLogic::SeparatorConfig& config) override;
     void saveSeparator(const TimeDisplayLogic::SeparatorConfig& config) override;
+    bool clearSchedule() override;
+    bool clearSeparator() override;
 };

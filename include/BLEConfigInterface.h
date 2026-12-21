@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <string>
 #include <Arduino.h>
+#include "ResetLogic.h"
 #include "ServiceChangeLogic.h"
 #include "WifiScanEncoding.h"
 
@@ -43,7 +44,7 @@ public:
     void _stageRainbow(bool active);
     void _stageSchedule(const uint8_t* payload, size_t len);
     void _stageSeparatorConfig(const uint8_t* payload, size_t len);
-    void _stageWifiReset();
+    void _stageResetCommand(ResetLogic::Command command);
     void _stageDeviceName(const uint8_t* name, size_t len);
     void _noteBondedPeerAuthenticated();
 
@@ -109,8 +110,8 @@ private:
     bool _separatorConfigReady = false;
     uint8_t _pendingSeparatorConfig[2] = {2, 1};
 
-    // WiFi reset state
-    bool _wifiResetRequested = false;
+    // Reset command state (reset-wifi / factory-reset on CONF_WIFI_RESET_UUID)
+    volatile ResetLogic::Command _pendingResetCommand = ResetLogic::Command::None;
 
     // Device name state. The write is validated and persisted from tick(), not
     // from the BLE callback task.
@@ -148,7 +149,8 @@ private:
     void _syncConfState();
     void _applyDeviceName();
     void _performOta(const String& url);
-    void _performWifiReset();
+    void _performReset(ResetLogic::Command command);
+    void _removeAllBleBonds();
     void _triggerServiceChangeIfPending();
     void _persistServiceChangeVersionIfReady();
 };

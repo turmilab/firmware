@@ -24,3 +24,10 @@ CredentialStaging::Credentials CredentialStaging::take() {
     out.password.swap(_password);
     return out;
 }
+
+void CredentialStaging::clear() {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _ssid.clear();
+    _password.clear();
+    _ready = false;
+}

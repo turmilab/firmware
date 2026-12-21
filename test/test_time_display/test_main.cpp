@@ -224,6 +224,10 @@ struct FakeSettings : IDisplaySettingsStore {
     bool separatorLoaded = false;
     int scheduleSaves = 0;
     int separatorSaves = 0;
+    int scheduleClears = 0;
+    int separatorClears = 0;
+    bool clearScheduleOk = true;
+    bool clearSeparatorOk = true;
 
     void loadSchedule(Schedule& schedule) override {
         schedule = persistedSchedule;
@@ -240,6 +244,16 @@ struct FakeSettings : IDisplaySettingsStore {
     void saveSeparator(const SeparatorConfig& config) override {
         persistedSeparator = config;
         ++separatorSaves;
+    }
+    bool clearSchedule() override {
+        ++scheduleClears;
+        if (clearScheduleOk) persistedSchedule = Schedule{};
+        return clearScheduleOk;
+    }
+    bool clearSeparator() override {
+        ++separatorClears;
+        if (clearSeparatorOk) persistedSeparator = SeparatorConfig{};
+        return clearSeparatorOk;
     }
 };
 
@@ -304,6 +318,50 @@ void test_time_display_persists_only_valid_payloads(void) {
     TEST_ASSERT_EQUAL_INT(0, settings.separatorSaves);
 }
 
+// Factory reset clears schedule/separator storage and restores default display
+// settings (schedule off 08:00-23:00, separator blink 1s, brightness 100).
+void test_time_display_reset_settings_restores_defaults_and_clears_store(void) {
+    FakeStrip strip;
+    FakeClock clock;
+    FakeSettings settings;
+    TimeDisplay display(strip, clock, settings);
+
+    const uint8_t customSchedule[] = {1, 20, 15, 21, 45};
+    const uint8_t customSeparator[] = {0, 30};
+    display.setSchedule(customSchedule, sizeof(customSchedule));
+    display.setSeparatorConfig(customSeparator, sizeof(customSeparator));
+    display.setBrightness(25);
+    display.update(at(20, 30, 0));
+
+    TEST_ASSERT_TRUE(display.resetSettings());
+    TEST_ASSERT_EQUAL_INT(1, settings.scheduleClears);
+    TEST_ASSERT_EQUAL_INT(1, settings.separatorClears);
+
+    uint8_t scheduleBytes[5] = {};
+    uint8_t separatorBytes[2] = {};
+    display.getScheduleBytes(scheduleBytes);
+    display.getSeparatorConfigBytes(separatorBytes);
+    const uint8_t defaultSchedule[] = {0, 8, 0, 23, 0};
+    const uint8_t defaultSeparator[] = {2, 1};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(defaultSchedule, scheduleBytes, 5);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(defaultSeparator, separatorBytes, 2);
+
+    display.update(at(20, 30, 0));
+    TEST_ASSERT_EQUAL_UINT8(100, strip.brightness);
+}
+
+void test_time_display_reset_settings_reports_store_failure_without_short_circuit(void) {
+    FakeStrip strip;
+    FakeClock clock;
+    FakeSettings settings;
+    settings.clearScheduleOk = false;
+    TimeDisplay display(strip, clock, settings);
+
+    TEST_ASSERT_FALSE(display.resetSettings());
+    TEST_ASSERT_EQUAL_INT(1, settings.scheduleClears);
+    TEST_ASSERT_EQUAL_INT(1, settings.separatorClears);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -322,5 +380,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_time_display_loads_persisted_values_from_fake_store);
     RUN_TEST(test_time_display_blanks_and_restores_brightness_without_persistence_side_effect);
     RUN_TEST(test_time_display_persists_only_valid_payloads);
+    RUN_TEST(test_time_display_reset_settings_restores_defaults_and_clears_store);
+    RUN_TEST(test_time_display_reset_settings_reports_store_failure_without_short_circuit);
     return UNITY_END();
 }

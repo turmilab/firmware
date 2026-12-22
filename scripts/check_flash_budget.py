@@ -24,7 +24,7 @@ def main() -> int:
     parser.add_argument("--binary", default=".pio/build/esp32dev/firmware.bin")
     parser.add_argument("--partitions", default="partitions_ota.csv")
     parser.add_argument("--warning-percent", type=float,
-                        default=float(os.getenv("FLASH_BUDGET_WARNING_PERCENT", "96")))
+                        default=float(os.getenv("FLASH_BUDGET_WARNING_PERCENT", "80")))
     parser.add_argument("--fail-percent", type=float,
                         default=float(os.getenv("FLASH_BUDGET_FAIL_PERCENT", "98")))
     args = parser.parse_args()

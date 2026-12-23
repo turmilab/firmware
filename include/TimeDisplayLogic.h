@@ -27,12 +27,13 @@ enum class SeparatorMode : uint8_t {
     Blink = 2,
 };
 
+// Plain C++11 aggregate so brace initialization works under ESP-IDF's gnu++11.
 struct DayWindow {
-    uint8_t active = 1;
-    uint8_t onHour = 8;
-    uint8_t onMinute = 0;
-    uint8_t offHour = 23;
-    uint8_t offMinute = 0;
+    uint8_t active;
+    uint8_t onHour;
+    uint8_t onMinute;
+    uint8_t offHour;
+    uint8_t offMinute;
 };
 
 struct Schedule {

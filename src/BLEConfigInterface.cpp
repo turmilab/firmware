@@ -213,9 +213,7 @@ public:
 
     void onWrite(BLECharacteristic* pChar) override {
         std::string value = pChar->getValue();
-        if (value.length() >= 5) {
-            _owner._stageSchedule(reinterpret_cast<const uint8_t*>(value.data()), value.length());
-        }
+        _owner._stageSchedule(pChar, reinterpret_cast<const uint8_t*>(value.data()), value.length());
     }
 
 private:
@@ -716,9 +714,13 @@ void BLEConfigInterface::begin(const char* firmwareVersion) {
     _pFirmwareVersion->setValue(firmwareVersion);
     uint8_t rainbowOff = 0;
     _pRainbow->setValue(&rainbowOff, 1);
-    uint8_t scheduleBytes[5];
+    uint8_t scheduleBytes[TimeDisplayLogic::kSchedulePayloadV2Length];
     _display.getScheduleBytes(scheduleBytes);
-    _pSchedule->setValue(scheduleBytes, 5);
+    portENTER_CRITICAL(&_scheduleMux);
+    TimeDisplayLogic::decodeSchedulePayload(scheduleBytes, sizeof(scheduleBytes), _stagedSchedule);
+    _scheduleReady = false;
+    portEXIT_CRITICAL(&_scheduleMux);
+    _pSchedule->setValue(scheduleBytes, sizeof(scheduleBytes));
     uint8_t separatorBytes[2];
     _display.getSeparatorConfigBytes(separatorBytes);
     _pSeparatorConfig->setValue(separatorBytes, 2);
@@ -786,12 +788,31 @@ void BLEConfigInterface::_stageOtaUrl(const char* url, size_t len) {
     Serial.println("BLE: OTA URL staged: " + _pendingOtaUrl);
 }
 
-void BLEConfigInterface::_stageSchedule(const uint8_t* payload, size_t len) {
-    if (len < 5) return;
-    memcpy(_pendingSchedule, payload, 5);
-    _scheduleReady = true;
-    Serial.printf("BLE: Schedule staged: enabled=%d on=%02d:%02d off=%02d:%02d\n",
-        payload[0], payload[1], payload[2], payload[3], payload[4]);
+void BLEConfigInterface::_stageSchedule(BLECharacteristic* pChar, const uint8_t* payload, size_t len) {
+    uint8_t canonical[TimeDisplayLogic::kSchedulePayloadV2Length];
+    bool accepted = false;
+    portENTER_CRITICAL(&_scheduleMux);
+    TimeDisplayLogic::Schedule candidate = _stagedSchedule;
+    if (TimeDisplayLogic::decodeSchedulePayload(payload, len, candidate)) {
+        _stagedSchedule = candidate;
+        _scheduleReady = true;
+        accepted = true;
+    }
+    TimeDisplayLogic::encodeSchedulePayload(_stagedSchedule, canonical);
+    portEXIT_CRITICAL(&_scheduleMux);
+
+    // Restore or canonicalize the GATT value immediately so a read before the
+    // next loop tick never observes a rejected or legacy 5-byte payload.
+    if (pChar != nullptr) {
+        pChar->setValue(canonical, sizeof(canonical));
+    }
+    if (accepted) {
+        Serial.printf("BLE: Schedule staged (%u bytes, enabled=%u, saver=%u)\n",
+            static_cast<unsigned>(len), canonical[0], canonical[6]);
+    } else {
+        Serial.printf("BLE: Rejected schedule write (%u bytes)\n",
+            static_cast<unsigned>(len));
+    }
 }
 
 void BLEConfigInterface::_stageSeparatorConfig(const uint8_t* payload, size_t len) {
@@ -845,15 +866,18 @@ void BLEConfigInterface::_performReset(ResetLogic::Command command) {
         }
 
         bool resetDisplaySettings() override {
+            portENTER_CRITICAL(&_owner._scheduleMux);
             _owner._scheduleReady = false;
+            _owner._stagedSchedule = TimeDisplayLogic::Schedule{};
+            portEXIT_CRITICAL(&_owner._scheduleMux);
             _owner._separatorConfigReady = false;
             _owner._brightnessReady = false;
 
             const bool cleared = _owner._display.resetSettings();
             if (_owner._pSchedule != nullptr) {
-                uint8_t scheduleBytes[5];
+                uint8_t scheduleBytes[TimeDisplayLogic::kSchedulePayloadV2Length];
                 _owner._display.getScheduleBytes(scheduleBytes);
-                _owner._pSchedule->setValue(scheduleBytes, 5);
+                _owner._pSchedule->setValue(scheduleBytes, sizeof(scheduleBytes));
             }
             if (_owner._pSeparatorConfig != nullptr) {
                 uint8_t separatorBytes[2];
@@ -1026,11 +1050,18 @@ void BLEConfigInterface::_dispatchStagedValues() {
         _display.setBrightness(_pendingBrightnessValue);
     }
 
+    bool dispatchSchedule = false;
+    uint8_t scheduleToApply[TimeDisplayLogic::kSchedulePayloadV2Length];
+    portENTER_CRITICAL(&_scheduleMux);
     if (_scheduleReady) {
         _scheduleReady = false;
+        TimeDisplayLogic::encodeSchedulePayload(_stagedSchedule, scheduleToApply);
+        dispatchSchedule = true;
+    }
+    portEXIT_CRITICAL(&_scheduleMux);
+    if (dispatchSchedule) {
         Serial.println("BLE: Dispatching schedule");
-        _display.setSchedule(_pendingSchedule, 5);
-        if (_pSchedule) _pSchedule->setValue(_pendingSchedule, 5);
+        _display.setSchedule(scheduleToApply, sizeof(scheduleToApply));
     }
 
     if (_separatorConfigReady) {

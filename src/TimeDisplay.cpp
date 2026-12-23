@@ -3,12 +3,21 @@
 #include <algorithm>
 
 TimeDisplay::TimeDisplay(ILedStrip& strip, IMonotonicClock& clock, IDisplaySettingsStore& settings)
-    : _strip(strip), _clock(clock), _settings(settings), _brightness(), _rainbowCancelled(false) {}
+    : _strip(strip),
+      _clock(clock),
+      _settings(settings),
+      _brightness(),
+      _appliedBrightness(_brightness.current),
+      _rainbowCancelled(false) {}
 
 void TimeDisplay::update(const tm& time) {
     uint8_t appliedBrightness = 0;
-    if (TimeDisplayLogic::takePendingBrightness(_brightness, appliedBrightness)) {
-        _strip.setBrightness(appliedBrightness);
+    const bool pendingChanged = TimeDisplayLogic::takePendingBrightness(_brightness, appliedBrightness);
+    const uint8_t targetBrightness =
+        TimeDisplayLogic::effectiveBrightness(_schedule, time, _brightness.current);
+    if (pendingChanged || targetBrightness != _appliedBrightness) {
+        _strip.setBrightness(targetBrightness);
+        _appliedBrightness = targetBrightness;
     }
 
     TimeDisplayLogic::Frame frame;
@@ -28,8 +37,11 @@ void TimeDisplay::playRainbow(uint32_t durationMs, void (*onTick)()) {
         if (onTick) onTick();
         for (uint16_t j = 0; j < 256 && !_rainbowCancelled; ++j) {
             uint8_t appliedBrightness = 0;
-            if (TimeDisplayLogic::takePendingBrightness(_brightness, appliedBrightness)) {
-                _strip.setBrightness(appliedBrightness);
+            const bool pendingChanged =
+                TimeDisplayLogic::takePendingBrightness(_brightness, appliedBrightness);
+            if (pendingChanged || _appliedBrightness != _brightness.current) {
+                _strip.setBrightness(_brightness.current);
+                _appliedBrightness = _brightness.current;
             }
             for (uint8_t i = 0; i < TimeDisplayLogic::kLedCount; ++i) {
                 _strip.setPixelColor(i, (i == TimeDisplayLogic::kSeparatorA || i == TimeDisplayLogic::kSeparatorB)
@@ -63,12 +75,8 @@ void TimeDisplay::loadSchedule() {
     _settings.loadSchedule(_schedule);
 }
 
-void TimeDisplay::getScheduleBytes(uint8_t out[5]) const {
-    out[0] = _schedule.enabled;
-    out[1] = _schedule.onHour;
-    out[2] = _schedule.onMinute;
-    out[3] = _schedule.offHour;
-    out[4] = _schedule.offMinute;
+void TimeDisplay::getScheduleBytes(uint8_t out[TimeDisplayLogic::kSchedulePayloadV2Length]) const {
+    TimeDisplayLogic::encodeSchedulePayload(_schedule, out);
 }
 
 bool TimeDisplay::isScheduleActive(const tm& time) const {

@@ -8,6 +8,7 @@
 #include <Arduino.h>
 #include "ResetLogic.h"
 #include "ServiceChangeLogic.h"
+#include "TimeDisplayLogic.h"
 #include "WifiScanEncoding.h"
 
 class ConnectivityManager;
@@ -104,7 +105,8 @@ private:
 
     // Schedule state
     bool _scheduleReady = false;
-    uint8_t _pendingSchedule[5] = {0, 8, 0, 23, 0};
+    uint8_t _pendingSchedule[TimeDisplayLogic::kSchedulePayloadV2Length] = {};
+    size_t _pendingScheduleLen = 0;
 
     // Separator config state
     bool _separatorConfigReady = false;

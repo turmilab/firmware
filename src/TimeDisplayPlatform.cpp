@@ -15,25 +15,41 @@ void ArduinoMonotonicClock::delayMs(uint32_t durationMs) {
 void PreferencesDisplaySettings::loadSchedule(TimeDisplayLogic::Schedule& schedule) {
     Preferences prefs;
     prefs.begin("schedule", true);
-    schedule.enabled = prefs.getUChar("en", schedule.enabled);
-    schedule.onHour = prefs.getUChar("onH", schedule.onHour);
-    schedule.onMinute = prefs.getUChar("onM", schedule.onMinute);
-    schedule.offHour = prefs.getUChar("offH", schedule.offHour);
-    schedule.offMinute = prefs.getUChar("offM", schedule.offMinute);
+    const uint8_t enabled = prefs.getUChar("en", schedule.enabled);
+    const uint8_t onHour = prefs.getUChar("onH", schedule.days[0].onHour);
+    const uint8_t onMinute = prefs.getUChar("onM", schedule.days[0].onMinute);
+    const uint8_t offHour = prefs.getUChar("offH", schedule.days[0].offHour);
+    const uint8_t offMinute = prefs.getUChar("offM", schedule.days[0].offMinute);
+    const uint8_t saver = prefs.getUChar("saver", schedule.saverBrightness);
+    uint8_t daysBuf[TimeDisplayLogic::kScheduleDaysBlobLength] = {};
+    size_t daysLen = 0;
+    if (prefs.getBytesLength("days") == TimeDisplayLogic::kScheduleDaysBlobLength) {
+        daysLen = prefs.getBytes("days", daysBuf, sizeof(daysBuf));
+    }
     prefs.end();
-    Serial.printf("Schedule loaded: enabled=%d on=%02d:%02d off=%02d:%02d\n",
-                  schedule.enabled, schedule.onHour, schedule.onMinute,
-                  schedule.offHour, schedule.offMinute);
+
+    TimeDisplayLogic::applyLegacyScheduleFallback(
+        enabled, onHour, onMinute, offHour, offMinute, saver,
+        daysLen == sizeof(daysBuf) ? daysBuf : nullptr, daysLen, schedule);
+    Serial.printf("Schedule loaded: enabled=%u saver=%u mon=%u %02u:%02u-%02u:%02u\n",
+                  schedule.enabled, schedule.saverBrightness,
+                  schedule.days[0].active, schedule.days[0].onHour, schedule.days[0].onMinute,
+                  schedule.days[0].offHour, schedule.days[0].offMinute);
 }
 
 void PreferencesDisplaySettings::saveSchedule(const TimeDisplayLogic::Schedule& schedule) {
+    uint8_t daysBuf[TimeDisplayLogic::kScheduleDaysBlobLength];
+    TimeDisplayLogic::encodeScheduleDays(schedule, daysBuf);
+
     Preferences prefs;
     prefs.begin("schedule", false);
     prefs.putUChar("en", schedule.enabled);
-    prefs.putUChar("onH", schedule.onHour);
-    prefs.putUChar("onM", schedule.onMinute);
-    prefs.putUChar("offH", schedule.offHour);
-    prefs.putUChar("offM", schedule.offMinute);
+    prefs.putUChar("onH", schedule.days[0].onHour);
+    prefs.putUChar("onM", schedule.days[0].onMinute);
+    prefs.putUChar("offH", schedule.days[0].offHour);
+    prefs.putUChar("offM", schedule.days[0].offMinute);
+    prefs.putUChar("saver", schedule.saverBrightness);
+    prefs.putBytes("days", daysBuf, sizeof(daysBuf));
     prefs.end();
 }
 

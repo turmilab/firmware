@@ -1,7 +1,7 @@
 #include <Arduino.h>
 #include <Adafruit_NeoPixel.h>
 
-#define FIRMWARE_VERSION "2.10.1"
+#define FIRMWARE_VERSION "2.11.0"
 
 #include "NeoPixelAdapter.h"
 #include "TimeDisplay.h"

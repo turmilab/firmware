@@ -37,14 +37,13 @@ public:
     // Stores brightness - applied on next update() call.
     void setBrightness(uint8_t brightness);
 
-    // Applies and persists a 5-byte schedule payload:
-    //   [enabled, onHour, onMinute, offHour, offMinute]
-    // Silently ignores malformed payloads (length < 5, values out of range).
+    // Applies and persists a 5-byte legacy or 42-byte v2 schedule payload.
+    // Silently ignores malformed payloads (other lengths or values out of range).
     void setSchedule(const uint8_t* payload, size_t len);
 
     // Loads the persisted schedule from the injected settings store. Call once in setup().
     void loadSchedule();
-    void getScheduleBytes(uint8_t out[5]) const;
+    void getScheduleBytes(uint8_t out[TimeDisplayLogic::kSchedulePayloadV2Length]) const;
 
     // Applies and persists a 2-byte separator config payload:
     //   [mode, intervalSeconds] mode: 0=off, 1=on, 2=blink
@@ -75,6 +74,7 @@ private:
     IMonotonicClock& _clock;
     IDisplaySettingsStore& _settings;
     TimeDisplayLogic::BrightnessState _brightness;
+    uint8_t _appliedBrightness;
     volatile bool _rainbowCancelled;
     TimeDisplayLogic::SeparatorConfig _separator;
     TimeDisplayLogic::Schedule _schedule;

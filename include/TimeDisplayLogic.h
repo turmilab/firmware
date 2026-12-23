@@ -10,6 +10,12 @@ constexpr uint8_t kLedCount = 41;
 constexpr uint8_t kSeparatorA = 11;
 constexpr uint8_t kSeparatorB = 26;
 
+constexpr size_t kScheduleDayCount = 7;
+constexpr size_t kScheduleLegacyPayloadLength = 5;
+constexpr size_t kScheduleDaysBlobLength = kScheduleDayCount * 5;
+constexpr size_t kSchedulePayloadV2Length = 42;
+constexpr uint8_t kSchedulePayloadVersionV2 = 2;
+
 constexpr uint32_t kColorWarmWhite = (255u << 16) | (243u << 8) | 170u;
 constexpr uint32_t kColorRed = (255u << 16);
 constexpr uint32_t kColorOff = 0;
@@ -21,12 +27,27 @@ enum class SeparatorMode : uint8_t {
     Blink = 2,
 };
 
-struct Schedule {
-    uint8_t enabled = 0;
+struct DayWindow {
+    uint8_t active = 1;
     uint8_t onHour = 8;
     uint8_t onMinute = 0;
     uint8_t offHour = 23;
     uint8_t offMinute = 0;
+};
+
+struct Schedule {
+    uint8_t enabled = 0;
+    uint8_t saverBrightness = 0;
+    // Monday (0) through Sunday (6).
+    DayWindow days[kScheduleDayCount] = {
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+        {1, 8, 0, 23, 0},
+    };
 };
 
 struct SeparatorConfig {
@@ -45,9 +66,22 @@ struct BrightnessState {
 };
 
 bool decodeSchedulePayload(const uint8_t* payload, size_t len, Schedule& schedule);
+void encodeSchedulePayload(const Schedule& schedule, uint8_t out[kSchedulePayloadV2Length]);
+bool decodeScheduleDays(const uint8_t* data, size_t len, DayWindow outDays[kScheduleDayCount]);
+void encodeScheduleDays(const Schedule& schedule, uint8_t out[kScheduleDaysBlobLength]);
+void applyLegacyScheduleFallback(uint8_t enabled,
+                                 uint8_t onHour,
+                                 uint8_t onMinute,
+                                 uint8_t offHour,
+                                 uint8_t offMinute,
+                                 uint8_t saverBrightness,
+                                 const uint8_t* daysBlob,
+                                 size_t daysLen,
+                                 Schedule& schedule);
 bool decodeSeparatorPayload(const uint8_t* payload, size_t len, SeparatorConfig& config);
 
 bool isScheduleActive(const Schedule& schedule, const tm& time);
+uint8_t effectiveBrightness(const Schedule& schedule, const tm& time, uint8_t daytimeBrightness);
 bool isSeparatorOn(const SeparatorConfig& config, uint32_t nowMs);
 
 // Returns true and copies the new value to appliedBrightness when a pending

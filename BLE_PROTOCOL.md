@@ -55,6 +55,46 @@ Known limitation: a rejected password write (longer than 64 characters, 64 chara
 that are not valid hex, or a raw PSK for an SAE-only network) is not surfaced to the app
 beyond the serial log. The app should validate the value's shape itself before writing it.
 
+## Schedule
+
+| Characteristic | UUID | Properties | Format |
+| --- | --- | --- | --- |
+| Schedule (`SCHEDULE_UUID`) | `4fafff0a-1fb5-459e-8fcc-c5c9c331914b` | Read, Write | 42-byte v2 read/write; 5-byte legacy write accepted |
+
+Starting with firmware 2.11.0, `4fafff0a-...` uses the 42-byte v2 payload (no
+new characteristic, no GATT table change):
+
+| Bytes | Meaning |
+| --- | --- |
+| `0` | `enabled` (`0` = schedule off, `1` = schedule active) |
+| `1..4` | Legacy mirror of Monday's window (`onHour`, `onMinute`, `offHour`, `offMinute`) |
+| `5` | Format version (`2`) |
+| `6` | `saverBrightness` (`0..255` on the brightness characteristic's scale; `0` = dark) |
+| `7..41` | 7 weekday windows, Monday first (`7 × [active, onHour, onMinute, offHour, offMinute]`) |
+
+Clients detect v2 support by reading `4fafff0a-...` and checking `length >= 42`
+and `bytes[5] == 2`. Older clients writing 5 bytes (`[enabled, onH, onM, offH,
+offM]`) set all 7 weekday windows to active with that window and keep the
+existing `saverBrightness` unchanged. Writes with any other length, version
+other than `2`, hour `> 23`, or minute `> 59` are rejected and leave the stored
+schedule unchanged.
+
+Weekday evaluation uses `tm_wday` in the configured Europe/Berlin local time.
+An overnight window (`on > off`) belongs to its start day, including Sunday
+into Monday. A day with `active == 0` stays in the off state all day (except
+during a previous day's overnight carry-over). Outside the active window:
+
+- `saverBrightness == 0`: all LEDs are off (same as older firmware).
+- `saverBrightness > 0`: hours and minutes are displayed at
+  `min(saverBrightness, daytimeBrightness)` with seconds and separators off;
+  daytime brightness `0` (power off) wins. Hourly rainbow stays skipped outside
+  the window, while an explicit app rainbow overrides at daytime brightness.
+
+Persisted in NVS namespace `schedule` under legacy keys `en`, `onH`, `onM`,
+`offH`, `offM` plus `days` (35-byte blob) and `saver` (uint8). On boot, a
+missing or invalid `days` blob is migrated from the legacy window. Factory
+reset erases the entire `schedule` namespace.
+
 ## WiFi reset and factory reset
 
 | Characteristic | UUID | Properties | Format |

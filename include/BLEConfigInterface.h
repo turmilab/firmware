@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <string>
 #include <Arduino.h>
+#include <freertos/FreeRTOS.h>
 #include "ResetLogic.h"
 #include "ServiceChangeLogic.h"
 #include "TimeDisplayLogic.h"
@@ -43,7 +44,7 @@ public:
     void _setClientConnected(bool connected);
     void _stageOtaUrl(const char* url, size_t len);
     void _stageRainbow(bool active);
-    void _stageSchedule(const uint8_t* payload, size_t len);
+    void _stageSchedule(BLECharacteristic* pChar, const uint8_t* payload, size_t len);
     void _stageSeparatorConfig(const uint8_t* payload, size_t len);
     void _stageResetCommand(ResetLogic::Command command);
     void _stageDeviceName(const uint8_t* name, size_t len);
@@ -103,10 +104,10 @@ private:
     // Rainbow state
     bool _rainbowRequested = false;
 
-    // Schedule state
+    // Schedule state shared between the BLE callback task and main loop tick().
+    portMUX_TYPE _scheduleMux = portMUX_INITIALIZER_UNLOCKED;
     bool _scheduleReady = false;
-    uint8_t _pendingSchedule[TimeDisplayLogic::kSchedulePayloadV2Length] = {};
-    size_t _pendingScheduleLen = 0;
+    TimeDisplayLogic::Schedule _stagedSchedule;
 
     // Separator config state
     bool _separatorConfigReady = false;

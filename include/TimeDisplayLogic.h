@@ -86,8 +86,8 @@ uint8_t effectiveBrightness(const Schedule& schedule, const tm& time, uint8_t da
 bool isSeparatorOn(const SeparatorConfig& config, uint32_t nowMs);
 
 // Returns true and copies the new value to appliedBrightness when a pending
-// brightness value was consumed. This keeps brightness restoration independent
-// from whether the current schedule causes the frame to be blank.
+// brightness value was consumed. This keeps daytime brightness tracking
+// independent from whether the current schedule blanks or dims the display.
 bool takePendingBrightness(BrightnessState& state, uint8_t& appliedBrightness);
 
 void renderTime(const Schedule& schedule,

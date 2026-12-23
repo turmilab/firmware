@@ -103,8 +103,6 @@ void test_schedule_window_table(void) {
     }
 }
 
-// Intent: TUA-44 per-weekday windows, overnight windows belong to start day incl. Sun->Mon,
-// inactive days stay outside the window all day.
 void test_schedule_weekdays_and_midnight_boundaries(void) {
     Schedule schedule{};
     schedule.enabled = 1;
@@ -139,8 +137,6 @@ void test_schedule_weekdays_and_midnight_boundaries(void) {
     TEST_ASSERT_FALSE(isScheduleActive(schedule, at(23, 59, 0, 2)));
 }
 
-// Intent: TUA-44 42-byte v2 payload, 5-byte legacy write keeps saver and sets all 7 days,
-// other lengths or invalid values are rejected.
 void test_schedule_payload_validation(void) {
     Schedule schedule = uniformSchedule(1, 9, 30, 18, 45, 35);
 
@@ -205,10 +201,14 @@ void test_schedule_payload_validation(void) {
     std::copy(std::begin(v2), std::end(v2), std::begin(invalidDayMinute42));
     invalidDayMinute42[7 + 6 * 5 + 4] = 60;
 
+    uint8_t oversized43[kSchedulePayloadV2Length + 1] = {};
+    std::copy(std::begin(v2), std::end(v2), std::begin(oversized43));
+
     TEST_ASSERT_FALSE(decodeSchedulePayload(nullptr, 5, schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(legacy5, 4, schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(wrongLen6, sizeof(wrongLen6), schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(v2, 41, schedule));
+    TEST_ASSERT_FALSE(decodeSchedulePayload(oversized43, sizeof(oversized43), schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(invalidHour5, sizeof(invalidHour5), schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(wrongVersion42, sizeof(wrongVersion42), schedule));
     TEST_ASSERT_FALSE(decodeSchedulePayload(invalidDayMinute42, sizeof(invalidDayMinute42), schedule));
@@ -217,7 +217,6 @@ void test_schedule_payload_validation(void) {
     TEST_ASSERT_EQUAL_UINT8(unchanged.days[6].offMinute, schedule.days[6].offMinute);
 }
 
-// Intent: TUA-44 NVS migration derives 7 days from legacy window when days blob is missing.
 void test_schedule_legacy_nvs_migration(void) {
     Schedule migrated{};
     applyLegacyScheduleFallback(1, 6, 30, 22, 15, 0, nullptr, 0, migrated);
@@ -254,8 +253,6 @@ void test_schedule_legacy_nvs_migration(void) {
     TEST_ASSERT_EQUAL_UINT8(6, fallback.days[5].onHour);
 }
 
-// Intent: TUA-44 sparmodus=ohne-sekunden renders hours and minutes only outside the window
-// when saver > 0, with seconds and separators off, and dark when saver == 0.
 void test_saver_mode_frame_shows_hours_and_minutes_only(void) {
     const SeparatorConfig separator{static_cast<uint8_t>(SeparatorMode::On), 1};
 
@@ -460,8 +457,6 @@ void test_time_display_loads_persisted_values_from_fake_store(void) {
     TEST_ASSERT_EQUAL_UINT32(kColorWarmWhite, strip.pixels[1]);
 }
 
-// Intent: TUA-44 saver uses min(saver, daytime), brightness 0 wins,
-// and app rainbow overrides at daytime brightness before returning to saver.
 void test_time_display_saver_brightness_min_power_off_and_rainbow_override(void) {
     FakeStrip strip;
     FakeClock clock;
@@ -545,12 +540,28 @@ void test_time_display_reset_settings_restores_defaults_and_clears_store(void) {
     FakeSettings settings;
     TimeDisplay display(strip, clock, settings);
 
-    const uint8_t customSchedule[] = {1, 20, 15, 21, 45};
+    uint8_t customSchedule[kSchedulePayloadV2Length] = {};
+    customSchedule[0] = 1;
+    customSchedule[1] = 20; customSchedule[2] = 15; customSchedule[3] = 21; customSchedule[4] = 45;
+    customSchedule[5] = kSchedulePayloadVersionV2;
+    customSchedule[6] = 40;
+    for (size_t d = 0; d < kScheduleDayCount; ++d) {
+        customSchedule[7 + d * 5 + 0] = (d == 5) ? 0 : 1; // Saturday inactive
+        customSchedule[7 + d * 5 + 1] = 20;
+        customSchedule[7 + d * 5 + 2] = 15;
+        customSchedule[7 + d * 5 + 3] = 21;
+        customSchedule[7 + d * 5 + 4] = 45;
+    }
     const uint8_t customSeparator[] = {0, 30};
     display.setSchedule(customSchedule, sizeof(customSchedule));
     display.setSeparatorConfig(customSeparator, sizeof(customSeparator));
     display.setBrightness(25);
     display.update(at(20, 30, 0));
+
+    uint8_t beforeReset[kSchedulePayloadV2Length] = {};
+    display.getScheduleBytes(beforeReset);
+    TEST_ASSERT_EQUAL_UINT8(40, beforeReset[6]);
+    TEST_ASSERT_EQUAL_UINT8(0, beforeReset[7 + 5 * 5]);
 
     TEST_ASSERT_TRUE(display.resetSettings());
     TEST_ASSERT_EQUAL_INT(1, settings.scheduleClears);

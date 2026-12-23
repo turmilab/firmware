@@ -30,8 +30,9 @@ public:
     TimeDisplay(ILedStrip& strip, IMonotonicClock& clock, IDisplaySettingsStore& settings);
 
     // Call every loop tick. Renders BCD time display, or advances rainbow if active.
-    // Applies pending brightness. Blanks LEDs (without touching stored brightness)
-    // when the current time falls outside the configured on/off window.
+    // Applies pending brightness. Outside the active schedule window, blanks LEDs
+    // when saverBrightness is 0 or dims hours and minutes at min(saver, daytime)
+    // without touching stored daytime brightness.
     void update(const tm& time);
 
     // Stores brightness - applied on next update() call.

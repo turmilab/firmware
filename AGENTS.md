@@ -39,8 +39,9 @@ sudo apt install libmbedtls-dev   # Debian or Ubuntu
 pio test -e native
 ```
 
-Pull requests and pushes to `main` run native tests and an `esp32dev` build in
-`.github/workflows/ci.yml`. Tag releases run the native tests before signing or publishing.
+Pull requests and manual `workflow_dispatch` runs execute native tests and an
+`esp32dev` build in `.github/workflows/ci.yml` (skipping docs, `release.yml`, and
+`dependabot.yml`). Tag releases run the native tests before signing or publishing.
 
 ## Architecture
 
